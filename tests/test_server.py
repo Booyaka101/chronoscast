@@ -125,8 +125,14 @@ def test_forecast_baseline_and_steered_and_calibration(test_client: TestClient) 
     cal_resp = test_client.get("/api/calibration")
     assert cal_resp.status_code == 200
     cal_data = cal_resp.json()
+    assert cal_data["summary"] is not None
+    assert cal_data["summary"]["skill_score"] > 0.0
     assert "runs" in cal_data
     assert len(cal_data["runs"]) >= 1
+    assert all(
+        r["mae"] is not None and r["rmse"] is not None and r["skill_score"] is not None
+        for r in cal_data["runs"]
+    )
     assert "hourly_profile" in cal_data
     assert len(cal_data["hourly_profile"]) == 24
 

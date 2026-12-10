@@ -364,11 +364,12 @@ class CalibrationStore:
             )
         return metrics
 
-    def get_summary(self, limit: int = 20) -> list[CalibrationRunSummary]:
+    def get_summary(self, limit: int = 20, scored_only: bool = False) -> list[CalibrationRunSummary]:
         """Return recent forecast runs joined with their latest calibration metrics."""
+        where_clause = "WHERE m.mae IS NOT NULL" if scored_only else ""
         with self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     r.id,
                     r.created_at,
@@ -389,6 +390,7 @@ class CalibrationStore:
                         ORDER BY m2.id DESC
                         LIMIT 1
                     )
+                {where_clause}
                 ORDER BY r.id DESC
                 LIMIT ?
                 """,
@@ -412,10 +414,10 @@ class CalibrationStore:
         ]
 
     def seed_demo_calibration(self, history_df: pd.DataFrame) -> list[CalibrationRunSummary]:
-        """Seed rolling backtest runs from history_df if the calibration store is empty."""
-        existing = self.get_summary(limit=1)
+        """Seed rolling backtest runs from history_df if no scored runs exist."""
+        existing = self.get_summary(limit=1, scored_only=True)
         if existing:
-            return self.get_summary()
+            return self.get_summary(scored_only=True)
         if history_df is None or history_df.empty:
             return []
 
@@ -454,23 +456,41 @@ class CalibrationStore:
                 for _, r in act_slice.iterrows()
             ]
 
-            # Build deterministic smoothed diurnal profile forecast from prior context
+            # Build deterministic day-type-aware (weekday vs weekend) smoothed diurnal profile
             hist_series = hist_slice.set_index("timestamp")[val_col]
+            is_weekend_idx = hist_series.index.day_of_week >= 5
+            daytype_group = hist_series.groupby([is_weekend_idx, hist_series.index.hour])
+            daytype_profile = daytype_group.mean()
+            daytype_std = daytype_group.std().fillna(0.15).clip(lower=0.12)
+
             hourly_profile = hist_series.groupby(hist_series.index.hour).mean()
             hourly_std = hist_series.groupby(hist_series.index.hour).std().fillna(0.15).clip(lower=0.12)
+            overall_mean = float(hist_series.mean())
 
             predicted_pts: list[ForecastPoint] = []
             for pt in actual_pts:
                 ts = _parse_utc_naive(pt.time)
-                p50 = float(hourly_profile.get(ts.hour, hist_series.mean()))
-                spread = 1.28155 * float(hourly_std.get(ts.hour, 0.18))
-                p10 = max(0.0, p50 - spread)
-                p90 = max(p50, p50 + spread)
+                is_wknd = ts.day_of_week >= 5
+                hr = ts.hour
+                p_center = float(daytype_profile.get((is_wknd, hr), hourly_profile.get(hr, overall_mean)))
+                p_prev = float(daytype_profile.get((is_wknd, (hr - 1) % 24), hourly_profile.get((hr - 1) % 24, p_center)))
+                p_next = float(daytype_profile.get((is_wknd, (hr + 1) % 24), hourly_profile.get((hr + 1) % 24, p_center)))
+                p50 = 0.10 * p_prev + 0.80 * p_center + 0.10 * p_next
+
+                std_val = float(daytype_std.get((is_wknd, hr), hourly_std.get(hr, 0.16)))
+                spread_50 = 0.67449 * std_val
+                spread_80 = 1.28155 * std_val
+                p10 = max(0.0, p50 - spread_80)
+                p25 = max(p10, p50 - spread_50)
+                p75 = max(p50, p50 + spread_50)
+                p90 = max(p75, p50 + spread_80)
                 predicted_pts.append(
                     ForecastPoint(
                         time=ts.tz_localize(timezone.utc).isoformat(),
                         p10=round(p10, 4),
+                        p25=round(p25, 4),
                         p50=round(p50, 4),
+                        p75=round(p75, 4),
                         p90=round(p90, 4),
                     )
                 )
@@ -486,7 +506,7 @@ class CalibrationStore:
             )
             self.score_against_actuals(run_id, actuals=actual_pts, history=history_pts, series_id="sensor.home_power")
 
-        return self.get_summary()
+        return self.get_summary(scored_only=True)
 
     def _matched_pairs(self, entity_id: str) -> list[tuple[ForecastPoint, float, pd.Timestamp]]:
         with self._connect() as conn:

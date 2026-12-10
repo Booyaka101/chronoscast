@@ -144,43 +144,76 @@ def _get_calibration_store(settings: Settings) -> CalibrationStore:
     return CalibrationStore(data_dir / "calibration.db")
 
 
+def _fetch_calibration_summary(
+    store: CalibrationStore,
+    limit: int,
+    scored_only: bool,
+) -> Any:
+    sig = inspect.signature(store.get_summary)
+    if "scored_only" in sig.parameters:
+        return store.get_summary(limit=limit, scored_only=scored_only)
+    return store.get_summary(limit=limit)
+
+
+def _is_scored_run(run: CalibrationRunSummary) -> bool:
+    return (
+        run.mae is not None
+        and run.rmse is not None
+        and run.p10_p90_coverage is not None
+        and run.skill_score is not None
+    )
+
+
 def get_calibration_summary_and_runs(
     store: CalibrationStore,
     history_df: pd.DataFrame | None = None,
     limit: int = 20,
     entity_id: str = "sensor.home_power",
+    scored_only: bool = False,
 ) -> tuple[CalibrationMetrics | None, list[CalibrationRunSummary]]:
     """Normalize CalibrationStore.get_summary across list and tuple return forms."""
-    raw = store.get_summary(limit=limit)
+    raw = _fetch_calibration_summary(store, limit=limit, scored_only=scored_only)
     if isinstance(raw, tuple) and len(raw) == 2:
         summary, runs = raw
         if summary is None and history_df is not None and not history_df.empty:
             seeded = store.seed_demo_calibration(history_df)
             if isinstance(seeded, CalibrationMetrics):
                 summary = seeded
-            _, runs = store.get_summary(limit=limit)
-        return summary, list(runs)
+            _, runs = _fetch_calibration_summary(
+                store, limit=limit, scored_only=scored_only
+            )
+        coerced = list(runs)
+        if scored_only:
+            coerced = [r for r in coerced if _is_scored_run(r)]
+        return summary, coerced
 
-    runs = _coerce_models(list(raw) if isinstance(raw, list) else [], CalibrationRunSummary)
-    if not runs and history_df is not None and not history_df.empty:
+    runs = _coerce_models(
+        list(raw) if isinstance(raw, list) else [], CalibrationRunSummary
+    )
+    scored = [r for r in runs if _is_scored_run(r)]
+    if not scored and history_df is not None and not history_df.empty:
         seeded = store.seed_demo_calibration(history_df)
         if isinstance(seeded, CalibrationMetrics):
-            post = store.get_summary(limit=limit)
+            post = _fetch_calibration_summary(
+                store, limit=limit, scored_only=scored_only
+            )
             post_runs = post[1] if isinstance(post, tuple) else post
-            return seeded, _coerce_models(list(post_runs), CalibrationRunSummary)
+            coerced_post = _coerce_models(list(post_runs), CalibrationRunSummary)
+            if scored_only:
+                coerced_post = [r for r in coerced_post if _is_scored_run(r)]
+            return seeded, coerced_post
+        post_raw = _fetch_calibration_summary(
+            store, limit=limit, scored_only=scored_only
+        )
         runs = _coerce_models(
-            list(seeded) if isinstance(seeded, list) else list(store.get_summary(limit=limit)),
+            list(post_raw) if isinstance(post_raw, list) else list(seeded or []),
             CalibrationRunSummary,
         )
+        scored = [r for r in runs if _is_scored_run(r)]
 
-    scored = [
-        r
-        for r in runs
-        if r.mae is not None
-        and r.rmse is not None
-        and r.p10_p90_coverage is not None
-        and r.skill_score is not None
-    ]
+    if scored_only:
+        runs = scored
+
     if not scored:
         return None, runs
 
@@ -385,6 +418,7 @@ def run_forecast_pipeline(
             history_df=history_df,
             limit=20,
             entity_id=req.entity_id,
+            scored_only=True,
         )
     except Exception as exc:
         logger.debug("Calibration lookup/seed skipped: %s", exc)
@@ -752,9 +786,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg: Settings = application.state.settings
         store = _get_calibration_store(cfg)
         summary, runs = get_calibration_summary_and_runs(
-            store, limit=limit, entity_id=entity_id
+            store, limit=limit, entity_id=entity_id, scored_only=True
         )
-        if summary is None and not runs:
+        if summary is None or not runs:
             demo_history = load_ha_history(
                 entity_id,
                 cfg,
@@ -767,6 +801,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 history_df=demo_history,
                 limit=limit,
                 entity_id=entity_id,
+                scored_only=True,
             )
         return {
             "summary": summary.model_dump() if summary else None,

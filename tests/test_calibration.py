@@ -14,6 +14,7 @@ from chronoscast.calibration import (
     compute_metrics,
     historical_shift_baseline,
 )
+from chronoscast.ingest_ha import generate_demo_household_df
 from chronoscast.models import ForecastPoint, SavedScenarioCreate, SeriesPoint
 
 
@@ -184,3 +185,35 @@ def test_saved_scenarios_conformal_bands_and_hourly_profile(tmp_path: Path) -> N
     assert len(profile) == 24
     assert [row["hour"] for row in profile] == list(range(24))
     assert sum(row["sample_count"] for row in profile) == 4
+
+
+def test_scored_only_filter_and_positive_demo_backtest_skill(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "scored_only.db")
+    history, actuals, predicted = _build_history_and_future()
+
+    # Record an unscored future forecast run first
+    unscored_id = store.record_run(
+        entity_id="sensor.home_power",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=48,
+        forecast=predicted,
+        history=history,
+        scenario_text="unscored future run",
+    )
+    assert unscored_id >= 1
+    assert len(store.get_summary(limit=10, scored_only=False)) == 1
+    assert store.get_summary(limit=10, scored_only=True) == []
+
+    # Seeding demo calibration succeeds even when an unscored run exists, and yields positive skill
+    demo_df = generate_demo_household_df(days=14, step_minutes=60, include_pv=False)
+    seeded = store.seed_demo_calibration(demo_df)
+    assert len(seeded) >= 1
+    assert all(r.mae is not None and r.skill_score is not None for r in seeded)
+    assert sum(float(r.skill_score) for r in seeded) / len(seeded) > 0.0
+
+    # scored_only=True excludes the unscored run while scored_only=False includes it
+    scored_runs = store.get_summary(limit=20, scored_only=True)
+    all_runs = store.get_summary(limit=20, scored_only=False)
+    assert all(r.mae is not None for r in scored_runs)
+    assert len(all_runs) == len(scored_runs) + 1
+    assert any(r.id == unscored_id and r.mae is None for r in all_runs)
