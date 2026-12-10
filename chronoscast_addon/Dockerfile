@@ -14,7 +14,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.7,<3" \
-    && pip install --no-cache-dir "git+https://github.com/Booyaka101/chronoscast.git" \
+    && pip install --no-cache-dir "git+https://github.com/Booyaka101/chronoscast.git@v1.0.0" \
     && mkdir -p /data
 
 COPY run.sh /run.sh

@@ -5,9 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
 
 from . import (
     CONF_ENTITY_ID,
@@ -52,14 +51,14 @@ def _build_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
     )
 
 
-class ChronosCastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class ChronosCastConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for ChronosCast."""
 
     VERSION = 1
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle the initial configuration step."""
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -91,21 +90,18 @@ class ChronosCastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
-    ) -> config_entries.OptionsFlow:
+        config_entry: ConfigEntry,
+    ) -> OptionsFlow:
         """Return the options flow handler."""
-        return ChronosCastOptionsFlow(config_entry)
+        return ChronosCastOptionsFlow()
 
 
-class ChronosCastOptionsFlow(config_entries.OptionsFlow):
+class ChronosCastOptionsFlow(OptionsFlow):
     """Handle ChronosCast options updates."""
-
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._config_entry = config_entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage ChronosCast options."""
         if user_input is not None:
             cleaned = {
@@ -116,7 +112,7 @@ class ChronosCastOptionsFlow(config_entries.OptionsFlow):
             }
             return self.async_create_entry(title="", data=cleaned)
 
-        current = {**self._config_entry.data, **self._config_entry.options}
+        current = {**self.config_entry.data, **self.config_entry.options}
         return self.async_show_form(
             step_id="init",
             data_schema=_build_schema(current),

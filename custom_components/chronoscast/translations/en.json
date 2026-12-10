@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect ChronosCast Worker",
+        "description": "Configure the local ChronosCast forecasting service URL and sensor entities.",
+        "data": {
+          "worker_url": "ChronosCast Worker URL",
+          "entity_id": "Household Load Sensor Entity ID",
+          "pv_entity_id": "Solar PV Sensor Entity ID (optional)",
+          "tariff_per_kwh": "Base Import Tariff (per kWh)",
+          "scan_interval_minutes": "Polling Interval (minutes)"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Worker URL must start with http:// or https://"
+    },
+    "abort": {
+      "already_configured": "This ChronosCast worker and entity pair is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ChronosCast Options",
+        "data": {
+          "worker_url": "ChronosCast Worker URL",
+          "entity_id": "Household Load Sensor Entity ID",
+          "pv_entity_id": "Solar PV Sensor Entity ID (optional)",
+          "tariff_per_kwh": "Base Import Tariff (per kWh)",
+          "scan_interval_minutes": "Polling Interval (minutes)"
+        }
+      }
+    }
+  }
+}

@@ -6,7 +6,7 @@ from datetime import timedelta
 import logging
 from typing import Any
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientTimeout
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -53,6 +53,7 @@ class ChronosCastCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}_{self.entity_id_target}",
             update_interval=timedelta(minutes=scan_minutes),
         )
@@ -69,7 +70,9 @@ class ChronosCastCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         url = f"{self.worker_url}/api/forecast"
         try:
-            async with session.post(url, json=payload, timeout=120) as resp:
+            async with session.post(
+                url, json=payload, timeout=ClientTimeout(total=120)
+            ) as resp:
                 if resp.status >= 400:
                     body = await resp.text()
                     raise UpdateFailed(
