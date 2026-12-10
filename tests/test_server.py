@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pandas as pd
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 import chronoscast.server as server_mod
@@ -548,3 +549,161 @@ def test_cpu_docker_packaging_files() -> None:
     assert "./data:/app/data" in compose
     assert "nvidia" not in compose.lower()
     assert "gpus" not in compose.lower()
+
+
+def test_external_solcast_pv_passthrough_and_upload_data_quality(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Messy CSV upload returns DataQualityReport and forecast preserves it
+    start = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+    lines = ["timestamp,value"]
+    for h in range(48):
+        ts = (start + timedelta(hours=h)).isoformat()
+        if h == 10:
+            lines.append(f"{ts},unavailable")
+        elif h == 20:
+            lines.append(f"{ts},99999")
+        else:
+            lines.append(f"{ts},{1200 + (h % 6) * 200}")
+    up_resp = test_client.post(
+        "/api/upload-csv",
+        json={"filename": "messy_watts.csv", "content": "\n".join(lines)},
+    )
+    assert up_resp.status_code == 200
+    up_data = up_resp.json()
+    dq = up_data["data_quality"]
+    assert dq["unit_converted"] == "W -> kW"
+    assert dq["unavailable_dropped"] == 1
+    assert dq["outliers_clamped"] >= 1
+    assert dq["gaps_filled"] >= 1
+    upload_id = up_data["upload_id"]
+
+    # 2. Configure external Solcast PV forecast entity and mock HA REST
+    test_client.put(
+        "/api/settings",
+        json={
+            "ha_url": "http://127.0.0.1:8123",
+            "ha_token": "tok",
+            "ha_pv_forecast_entity": "sensor.solcast_pv_forecast_forecast_today",
+        },
+    )
+
+    class _SolcastResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            base = start + timedelta(hours=48)
+            return {
+                "entity_id": "sensor.solcast_pv_forecast_forecast_today",
+                "state": "4.2",
+                "attributes": {
+                    "detailedForecast": [
+                        {
+                            "period_start": (base + timedelta(hours=i)).isoformat(),
+                            "pv_estimate": 4.2 if 2 <= (i % 24) <= 6 else 0.3,
+                            "pv_estimate10": 3.5 if 2 <= (i % 24) <= 6 else 0.1,
+                            "pv_estimate90": 4.9 if 2 <= (i % 24) <= 6 else 0.5,
+                        }
+                        for i in range(24)
+                    ]
+                },
+            }
+
+    class _FakeSolcastClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _ = (args, kwargs)
+
+        def __enter__(self) -> "_FakeSolcastClient":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def get(self, url: str, headers=None, params=None) -> _SolcastResp:
+            _ = (headers, params)
+            if "/api/history/period/" in url:
+                raise httpx.ConnectError("No live history")
+            assert url.endswith("/api/states/sensor.solcast_pv_forecast_forecast_today")
+            return _SolcastResp()
+
+    monkeypatch.setattr(server_mod.httpx, "Client", _FakeSolcastClient)
+
+    fc_resp = test_client.post(
+        "/api/forecast",
+        json={
+            "entity_id": "sensor.home_power",
+            "pv_entity_id": "sensor.solar_power",
+            "horizon_hours": 24,
+            "step_minutes": 60,
+            "csv_upload_id": upload_id,
+            "use_demo": True,
+        },
+    )
+    assert fc_resp.status_code == 200
+    fc = fc_resp.json()
+    assert fc["pv_source"] == "ha_sensor:sensor.solcast_pv_forecast_forecast_today"
+    assert fc["data_quality"] is not None
+    assert fc["data_quality"]["unit_converted"] == "W -> kW"
+    assert fc["pv_forecast"][3]["p50"] == pytest.approx(4.2)
+    assert fc["tariff"]["solar_surplus_window"] is not None
+    assert fc["tariff"]["solar_surplus_window"]["avg_surplus_kw"] > 0.1
+
+
+def test_real_chronos3_tiny_backtest_endpoint(test_client: TestClient) -> None:
+    resp = test_client.post(
+        "/api/calibration/backtest",
+        json={
+            "entity_id": "sensor.home_power",
+            "model_id": "amazon/chronos-3-tiny",
+            "windows": 2,
+            "horizon_hours": 24,
+            "step_minutes": 60,
+            "use_demo": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["runs_scored"] == 2
+    assert data["model_id"] == "amazon/chronos-3-tiny"
+    assert data["summary"] is not None
+    assert data["summary"]["mae"] >= 0.0
+    assert any(r["model_id"] == "amazon/chronos-3-tiny" for r in data["runs"])
+
+
+def test_haos_ingress_relative_assets_and_addon_yaml(test_client: TestClient) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    index_html = (repo_root / "src" / "chronoscast" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (repo_root / "src" / "chronoscast" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'href="/styles.css"' not in index_html
+    assert 'src="/app.js"' not in index_html
+    assert 'href="styles.css"' in index_html
+    assert 'src="app.js"' in index_html
+    assert 'fetch("/api/' not in app_js
+    assert 'fetchJson("/api/' not in app_js
+    assert "apiUrl(" in app_js
+
+    ingress_prefix = "/api/hassio_ingress/demo-token-123"
+    health = test_client.get(
+        f"{ingress_prefix}/api/health",
+        headers={"X-Ingress-Path": ingress_prefix},
+    )
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    root_html = test_client.get(
+        f"{ingress_prefix}/",
+        headers={"X-Ingress-Path": ingress_prefix},
+    )
+    assert root_html.status_code == 200
+    assert "ChronosCast" in root_html.text
+
+    repo_yaml = yaml.safe_load((repo_root / "repository.yaml").read_text(encoding="utf-8"))
+    addon_cfg = yaml.safe_load((repo_root / "chronoscast_addon" / "config.yaml").read_text(encoding="utf-8"))
+    assert repo_yaml["name"] == "ChronosCast"
+    assert addon_cfg["slug"] == "chronoscast"
+    assert addon_cfg["ingress"] is True
+    assert addon_cfg["ingress_port"] == 8790
+    assert addon_cfg["homeassistant_api"] is True
+    assert {"amd64", "aarch64"} <= set(addon_cfg["arch"])

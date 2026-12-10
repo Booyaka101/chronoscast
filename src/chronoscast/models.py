@@ -39,6 +39,25 @@ class ChargeWindow(BaseModel):
     starts_in_minutes: int
 
 
+class SolarSurplusWindow(BaseModel):
+    start_time: str
+    end_time: str
+    duration_hours: float
+    avg_surplus_kw: float
+    total_surplus_kwh: float
+    starts_in_minutes: int
+
+
+class DataQualityReport(BaseModel):
+    rows_in: int
+    rows_out: int
+    gaps_filled: int
+    unavailable_dropped: int
+    counter_resets_handled: int
+    outliers_clamped: int
+    unit_converted: str = "kW"
+
+
 class TariffSummary(BaseModel):
     profile: str
     currency: str
@@ -50,6 +69,7 @@ class TariffSummary(BaseModel):
     plunge_pricing: bool
     next_cheap_window: ChargeWindow | None = None
     next_peak_window: ChargeWindow | None = None
+    solar_surplus_window: SolarSurplusWindow | None = None
     net_cost_p50: float
     baseline_net_cost_p50: float
     standing_charge_total: float
@@ -119,6 +139,7 @@ class SettingsUpdateRequest(BaseModel):
     pv_dampening: float | None = None
     conformal_calibrate: bool | None = None
     ha_tariff_entity: str | None = None
+    ha_pv_forecast_entity: str | None = None
     timezone: str | None = None
 
 
@@ -203,6 +224,25 @@ class ScoreRunsResponse(BaseModel):
     summary: CalibrationMetrics | None = None
 
 
+class BacktestRequest(BaseModel):
+    entity_id: str = "sensor.home_power"
+    model_id: str | None = None
+    windows: int = 3
+    horizon_hours: int = 24
+    step_minutes: int = 60
+    use_demo: bool = True
+    csv_upload_id: str | None = None
+
+
+class BacktestResponse(BaseModel):
+    runs_scored: int
+    model_id: str
+    device: str
+    elapsed_seconds: float
+    summary: CalibrationMetrics | None = None
+    runs: list[CalibrationRunSummary] = Field(default_factory=list)
+
+
 class ForecastRequest(BaseModel):
     entity_id: str = "sensor.home_power"
     pv_entity_id: str | None = "sensor.solar_power"
@@ -220,6 +260,7 @@ class ForecastRequest(BaseModel):
     conformal_calibrate: bool = False
     custom_rates: list[float] | None = None
     csv_upload_id: str | None = None
+    ha_pv_forecast_entity: str | None = None
     timezone: str = "UTC"
     use_demo: bool = True
     latitude: float | None = None
@@ -237,6 +278,8 @@ class ForecastResponse(BaseModel):
     baseline: list[ForecastPoint]
     steered: list[ForecastPoint]
     pv_forecast: list[ForecastPoint] = Field(default_factory=list)
+    pv_source: str = "chronos-3"
+    data_quality: DataQualityReport | None = None
     statements: list[StatementRecord] = Field(default_factory=list)
     aggregates: list[AggregateSummary] = Field(default_factory=list)
     tariff: TariffSummary | None = None

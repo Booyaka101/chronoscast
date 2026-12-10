@@ -13,7 +13,7 @@
     } catch {}
   </script>
   <title>ChronosCast v1.0.0 | Local Text-Steered Energy Forecaster</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main-heading">Skip to dashboard</a>
@@ -376,6 +376,7 @@
             <p class="panel-hint">Out-of-sample rolling backtest accuracy and p10-p90 interval coverage.</p>
           </div>
           <div class="panel-actions-row">
+            <button type="button" id="run-backtest-btn" class="btn btn-primary btn-sm">Run Chronos-3 Backtest</button>
             <button type="button" id="score-runs-btn" class="btn btn-secondary btn-sm">Score Realized Runs</button>
             <button type="button" id="refresh-cal-btn" class="btn btn-secondary btn-sm">Refresh</button>
           </div>
@@ -589,6 +590,11 @@
           </div>
 
           <div class="field">
+            <label for="cfg-ha-pv-entity">External PV Forecast Entity (optional)</label>
+            <input id="cfg-ha-pv-entity" name="ha_pv_forecast_entity" type="text" autocomplete="off" placeholder="sensor.solcast_pv_forecast_forecast_today">
+          </div>
+
+          <div class="field">
             <label for="cfg-emhass-url">EMHASS URL</label>
             <input id="cfg-emhass-url" name="emhass_url" type="url" placeholder="http://homeassistant.local:5000">
           </div>
@@ -693,6 +699,6 @@
     <span>ChronosCast v1.0.0 | Local Chronos-3 Inference &middot; Weather data by Open-Meteo.com (CC BY 4.0)</span>
   </footer>
 
-  <script src="/app.js" defer></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

@@ -33,6 +33,7 @@ class Settings(BaseModel):
     pv_dampening: float = 1.0
     conformal_calibrate: bool = False
     ha_tariff_entity: str = ""
+    ha_pv_forecast_entity: str = ""
     timezone: str = "UTC"
     currency: str = "USD"
     publish_interval_minutes: int = 30
@@ -67,6 +68,7 @@ _ENV_ALIASES: dict[str, tuple[str, ...]] = {
     "pv_dampening": ("CHRONOSCAST_PV_DAMPENING",),
     "conformal_calibrate": ("CHRONOSCAST_CONFORMAL_CALIBRATE",),
     "ha_tariff_entity": ("CHRONOSCAST_HA_TARIFF_ENTITY",),
+    "ha_pv_forecast_entity": ("CHRONOSCAST_HA_PV_FORECAST_ENTITY",),
     "timezone": ("CHRONOSCAST_TIMEZONE",),
     "currency": ("CHRONOSCAST_CURRENCY",),
     "publish_interval_minutes": ("CHRONOSCAST_PUBLISH_INTERVAL_MINUTES",),

@@ -65,6 +65,12 @@ docker compose -f docker-compose.cpu.yml up --build
 
 `docker-compose.cpu.yml` builds `Dockerfile.cpu` (installing CPU PyTorch from `https://download.pytorch.org/whl/cpu`), sets `CHRONOSCAST_DEVICE=cpu` and `CHRONOSCAST_MODEL=amazon/chronos-3-tiny`, exposes `8790:8790`, and mounts `./data:/app/data` with zero NVIDIA GPU reservation.
 
+### Home Assistant OS Add-on (Supervisor + Ingress)
+
+1. In Home Assistant, go to **Settings > Add-ons > Add-on Store > Repositories** and add `https://github.com/Booyaka101/chronoscast` (defined by `repository.yaml` and `chronoscast_addon/config.yaml`).
+2. Install and start **ChronosCast**. `chronoscast_addon/run.sh` automatically wires `HA_URL=http://supervisor/core`, `HA_TOKEN=$SUPERVISOR_TOKEN`, and `CHRONOSCAST_DATA_DIR=/data`.
+3. Open **ChronosCast** directly in the Home Assistant sidebar via native **Ingress** (`ingress_port: 8790`, relative `./api/...` routing).
+
 ### CLI Usage
 
 ```bash
@@ -90,6 +96,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 - `CHRONOSCAST_PORT` / `CHRONOSCAST_HOST`: Bind address (default `127.0.0.1:8790`).
 - `CHRONOSCAST_HA_URL`, `CHRONOSCAST_HA_TOKEN`, `CHRONOSCAST_HA_DB_PATH`: Home Assistant REST API or SQLite recorder path.
 - `CHRONOSCAST_HA_TARIFF_ENTITY`: Optional Home Assistant live tariff entity (supports Nord Pool, Octopus Agile, Amber Electric, Tibber, and generic HAFO/scalar rate sensors).
+- `CHRONOSCAST_HA_PV_FORECAST_ENTITY`: Optional external Home Assistant PV forecast entity (supports Solcast `detailedForecast`/`detailedHourly`, RoofCast/HAFO `forecast`, and Forecast.Solar `watts` pass-through).
 - `CHRONOSCAST_CALENDAR_ENTITIES`: Comma-separated or JSON list of HA calendar entities.
 - `CHRONOSCAST_EMHASS_URL`: EMHASS base URL for MPC optimization pushes.
 - `CHRONOSCAST_OLLAMA_URL`, `CHRONOSCAST_OLLAMA_MODEL`: Optional local Ollama server for LLM-assisted text translation.
@@ -103,19 +110,22 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 ## Tariffs, Timezones & Live Calibration
 
 - **Local Timezone TOU/Spot**: TOU peak/off-peak windows and `dynamic_spot` diurnal curves evaluate hours in your configured IANA timezone (`Settings.timezone`, `ForecastRequest.timezone`, or `--timezone`) via `zoneinfo.ZoneInfo` (or system local timezone when set to `local`), while keeping all output timestamps in explicit `+00:00` UTC ISO8601.
-- **Live HA Tariff Sensors**: When `ha_url`, `ha_token`, and `ha_tariff_entity` are set, ChronosCast queries `/api/states/{ha_tariff_entity}` and extracts interval rates for **Nord Pool** (`raw_today`/`raw_tomorrow` or `today`/`tomorrow`), **Octopus Agile** (`rates`), **Amber Electric** (`forecasts`), **Tibber** (`prices`), and generic HAFO/scalar sensors, falling back cleanly to the selected tariff profile if unreachable.
-- **Realized Calibration Scoring (`/api/calibration/score`)**: `POST /api/calibration/score` (triggered manually via **Score Realized Runs** in the Accuracy tab, or automatically during `CHRONOSCAST_AUTO_PUBLISH=1` background cycles) matches elapsed `forecast_runs` in `calibration.db` against realized Home Assistant actuals (`load_ha_rest` / `load_ha_sqlite`) and records MAE, RMSE, bias, `p10-p90` coverage, and skill vs. `historical_shift`.
+- **Live HA Tariff Sensors & Solar Surplus Window**: When `ha_url`, `ha_token`, and `ha_tariff_entity` are set, ChronosCast queries `/api/states/{ha_tariff_entity}` and extracts interval rates for **Nord Pool** (`raw_today`/`raw_tomorrow` or `today`/`tomorrow`), **Octopus Agile** (`rates`), **Amber Electric** (`forecasts`), **Tibber** (`prices`), and generic HAFO/scalar sensors, falling back cleanly to the selected tariff profile if unreachable. `evaluate_tariff` also computes `solar_surplus_window` (`find_solar_surplus_window`), identifying the highest-yield contiguous window where `pv - load >= 0.1 kW` for EV/hot-water self-consumption.
+- **External PV Pass-Through (`ha_pv_forecast_entity`)**: When configured, ChronosCast consumes **Solcast** (`detailedForecast`/`detailedHourly`), **RoofCast/HAFO** (`forecast`), or **Forecast.Solar** (`watts`) directly (`pv_source="ha_sensor:<entity>"`) and skips Chronos-3 PV inference.
+- **Messy Meter Hygiene (`DataQualityReport`)**: `sanitize_meter_series` and `parse_uploaded_csv_bytes_with_report` drop and count `unavailable`/`unknown`/non-numeric states, detect cumulative `kWh` counters with inverter resets to `0`, auto-scale `W -> kW` series, clamp telemetry spikes (`> max_kw_clamp` or `> Q3 + 8 * IQR`), and fill gaps on a uniform tz-naive UTC grid.
+- **Realized Scoring & Real Chronos-3 Backtest**: `POST /api/calibration/score` scores elapsed stored runs against realized HA actuals (`load_ha_rest` / `load_ha_sqlite`), while `POST /api/calibration/backtest` (**Run Chronos-3 Backtest** in the Accuracy tab) runs real out-of-sample `ChronosForecaster` inference across held-out historical windows and compares skill against 7-day `historical_shift`.
 
 ## API Endpoints
 
 - `GET /api/health`: Runtime health, version (`1.0.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, CUDA/VRAM status, available models, and tariff profile.
-- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`), HAFO payload, and EMHASS MPC payload.
+- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, and EMHASS MPC payload.
 - `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.
 - `POST /api/calibration/score`: Score elapsed stored forecast runs against realized Home Assistant actuals and return `ScoreRunsResponse`.
+- `POST /api/calibration/backtest`: Run real out-of-sample Chronos-3 backtest windows against held-out history and return `BacktestResponse`.
 - `GET/POST/DELETE /api/scenarios`: Persisted scenario presets CRUD.
 - `GET/PUT /api/settings`: Inspect and persist runtime settings (rejects port `8787`).
 - `POST /api/connections/test`: Probe Home Assistant, EMHASS, Open-Meteo, and Ollama connectivity with latency measurements.
-- `POST /api/upload-csv`: Upload CSV history (multipart file or JSON) and return normalized summary + `upload_id`.
+- `POST /api/upload-csv`: Upload CSV history (multipart file or JSON) and return normalized summary, `data_quality`, and `upload_id`.
 - `POST /api/export/csv`: Export forecast curves, net grid flow, and tariff rates as RFC-4180 CSV.
 - `GET /api/ha-snippet`: Generate ready-to-paste Home Assistant YAML (`rest_command` and template sensor).
 - `POST /api/publish/hafo` & `POST /api/publish/emhass`: Push forecasts live to Home Assistant and EMHASS.

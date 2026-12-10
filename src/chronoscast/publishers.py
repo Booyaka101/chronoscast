@@ -91,6 +91,11 @@ def build_hafo_payload(
             ),
             "net_cost_p50": tariff_summary.net_cost_p50,
             "currency": tariff_summary.currency,
+            "solar_surplus_window": (
+                tariff_summary.solar_surplus_window.model_dump()
+                if tariff_summary.solar_surplus_window is not None
+                else None
+            ),
         }
     return HafoSensorPayload(entity_id=entity_id, state=state, attributes=attributes)
 

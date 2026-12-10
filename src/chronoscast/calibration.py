@@ -722,3 +722,130 @@ class CalibrationStore:
             ).fetchone()[0]
 
         return scored_count, int(remaining)
+
+
+def run_real_chronos_backtest(
+    store: CalibrationStore,
+    forecaster: Any,
+    history_df: pd.DataFrame,
+    weather_df: pd.DataFrame,
+    *,
+    entity_id: str = "sensor.home_power",
+    model_id: str | None = None,
+    windows: int = 3,
+    horizon_hours: int = 24,
+    step_minutes: int = 60,
+) -> tuple[int, str, str, CalibrationMetrics | None, list[CalibrationRunSummary]]:
+    """Run real out-of-sample Chronos-3 rolling backtests across held-out history windows."""
+    resolved_model = model_id or getattr(getattr(forecaster, "settings", None), "model_id", "amazon/chronos-3-tiny")
+    resolved_device = "cpu"
+    if history_df is None or history_df.empty:
+        return 0, resolved_model, resolved_device, None, store.get_summary(scored_only=True)
+
+    df = history_df.copy()
+    val_col = next((col for col in ("value", "load_kw", "target") if col in df.columns), None)
+    if val_col is None or "timestamp" not in df.columns:
+        return 0, resolved_model, resolved_device, None, store.get_summary(scored_only=True)
+
+    df["timestamp"] = (
+        pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
+        .dt.tz_convert("UTC")
+        .dt.tz_localize(None)
+    )
+    df[val_col] = pd.to_numeric(df[val_col], errors="coerce")
+    df = df.dropna(subset=["timestamp", val_col]).sort_values("timestamp").reset_index(drop=True)
+
+    steps_per_window = max(2, int(round(horizon_hours * 60 / step_minutes)))
+    min_context = max(24, steps_per_window)
+    if len(df) < min_context + steps_per_window:
+        min_context = max(8, len(df) // 2)
+    if len(df) < min_context + 2:
+        return 0, resolved_model, resolved_device, None, store.get_summary(scored_only=True)
+
+    window_count = max(1, int(windows))
+    candidate_cutoffs = [len(df) - k * steps_per_window for k in range(window_count, 0, -1)]
+    valid_cutoffs = [
+        idx for idx in candidate_cutoffs if idx >= min_context and idx + steps_per_window <= len(df)
+    ]
+    if not valid_cutoffs and len(df) > min_context + 2:
+        valid_cutoffs = [len(df) - min(steps_per_window, len(df) - min_context)]
+
+    all_preds: list[ForecastPoint] = []
+    all_actuals: list[SeriesPoint] = []
+    runs_scored = 0
+
+    for idx in valid_cutoffs:
+        hist_slice = df.iloc[:idx]
+        act_slice = df.iloc[idx : idx + steps_per_window]
+        if hist_slice.empty or len(act_slice) < 2:
+            continue
+
+        hist_input = hist_slice[["timestamp", val_col]].rename(columns={val_col: "value"})
+        res = forecaster.forecast(
+            history_df=hist_input,
+            weather_df=weather_df,
+            prediction_length=len(act_slice),
+            step_minutes=step_minutes,
+            model_id=model_id,
+            include_quantiles=False,
+        )
+        resolved_model = str(res.get("model_id") or resolved_model)
+        resolved_device = str(res.get("device") or resolved_device)
+        predicted_pts: list[ForecastPoint] = list(res.get("baseline") or [])
+        if not predicted_pts:
+            continue
+
+        history_pts = [
+            SeriesPoint(
+                time=pd.Timestamp(r["timestamp"]).tz_localize(timezone.utc).to_pydatetime(),
+                value=float(r[val_col]),
+            )
+            for _, r in hist_slice.iterrows()
+        ]
+        actual_pts = [
+            SeriesPoint(
+                time=pd.Timestamp(r["timestamp"]).tz_localize(timezone.utc).to_pydatetime(),
+                value=float(r[val_col]),
+            )
+            for _, r in act_slice.iterrows()
+        ]
+
+        run_id = store.record_run(
+            entity_id=entity_id,
+            model_id=resolved_model,
+            horizon_hours=horizon_hours,
+            forecast=predicted_pts,
+            history=history_pts,
+            scenario_text="Chronos-3 rolling backtest",
+            step_minutes=step_minutes,
+            created_at=predicted_pts[0].time,
+        )
+        store.score_against_actuals(
+            run_id=run_id,
+            actuals=actual_pts,
+            history=history_pts,
+            series_id=entity_id,
+        )
+        all_preds.extend(predicted_pts)
+        all_actuals.extend(actual_pts)
+        runs_scored += 1
+
+    summary: CalibrationMetrics | None = None
+    if runs_scored > 0 and all_preds and all_actuals:
+        full_history_pts = [
+            SeriesPoint(
+                time=pd.Timestamp(r["timestamp"]).tz_localize(timezone.utc).to_pydatetime(),
+                value=float(r[val_col]),
+            )
+            for _, r in df.iterrows()
+        ]
+        summary = compute_metrics(
+            predicted=all_preds,
+            actuals=all_actuals,
+            history=full_history_pts,
+            series_id=entity_id,
+            horizon_hours=horizon_hours,
+        )
+
+    runs = store.get_summary(limit=20, scored_only=True)
+    return runs_scored, resolved_model, resolved_device, summary, runs

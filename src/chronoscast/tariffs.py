@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone, tzinfo
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .models import ChargeWindow, ForecastPoint, TariffSlot, TariffSummary
+from .models import ChargeWindow, ForecastPoint, SolarSurplusWindow, TariffSlot, TariffSummary
 
 TariffTier = Literal["plunge", "cheap", "standard", "peak"]
 
@@ -291,6 +291,202 @@ def extract_ha_tariff_rates(
     return None
 
 
+def _build_pv_point(raw_ts: str, p50_raw: float, p10_raw: float | None, p90_raw: float | None) -> ForecastPoint:
+    p50 = max(0.0, float(p50_raw))
+    p10 = max(0.0, float(p10_raw)) if p10_raw is not None else max(0.0, p50 * 0.8)
+    p90 = max(p50, float(p90_raw)) if p90_raw is not None else p50 * 1.2
+    if p10 > p50:
+        p10 = p50
+    if p90 < p50:
+        p90 = p50
+    p25 = 0.5 * (p10 + p50)
+    p75 = 0.5 * (p50 + p90)
+    return ForecastPoint(
+        time=raw_ts,
+        p10=round(p10, 4),
+        p25=round(p25, 4),
+        p50=round(p50, 4),
+        p75=round(p75, 4),
+        p90=round(p90, 4),
+    )
+
+
+def _align_pv_intervals_to_timestamps(
+    intervals: list[tuple[datetime, datetime, float, float | None, float | None]],
+    timestamps: list[str],
+    tz: tzinfo,
+) -> list[ForecastPoint]:
+    intervals_utc = [
+        (s.astimezone(dt_timezone.utc), e.astimezone(dt_timezone.utc), p50, p10, p90)
+        for s, e, p50, p10, p90 in intervals
+    ]
+    by_local_hm: dict[tuple[int, int], tuple[float, float | None, float | None]] = {}
+    for s_utc, _, p50, p10, p90 in intervals_utc:
+        local_s = s_utc.astimezone(tz)
+        by_local_hm[(local_s.hour, local_s.minute)] = (p50, p10, p90)
+
+    points: list[ForecastPoint] = []
+    for raw_ts in timestamps:
+        target_utc = _parse_iso(raw_ts).astimezone(dt_timezone.utc)
+        matched: tuple[float, float | None, float | None] | None = None
+        for s_utc, e_utc, p50, p10, p90 in intervals_utc:
+            if s_utc <= target_utc < e_utc:
+                matched = (p50, p10, p90)
+                break
+        if matched is None:
+            local_t = target_utc.astimezone(tz)
+            matched = by_local_hm.get((local_t.hour, local_t.minute)) or by_local_hm.get((local_t.hour, 0))
+            if matched is None:
+                matched = (0.0, 0.0, 0.0)
+        points.append(_build_pv_point(raw_ts, matched[0], matched[1], matched[2]))
+    return points
+
+
+def _build_pv_intervals(
+    parsed: list[tuple[datetime, float, float | None, float | None]],
+    default_duration: timedelta,
+) -> list[tuple[datetime, datetime, float, float | None, float | None]]:
+    parsed.sort(key=lambda r: r[0])
+    return [
+        (
+            s_dt,
+            parsed[idx + 1][0]
+            if idx + 1 < len(parsed) and parsed[idx + 1][0] > s_dt
+            else s_dt + default_duration,
+            p50,
+            p10,
+            p90,
+        )
+        for idx, (s_dt, p50, p10, p90) in enumerate(parsed)
+    ]
+
+
+def extract_ha_pv_forecast(
+    state_payload: dict[str, Any],
+    timestamps: list[str],
+    timezone_name: str = "UTC",
+) -> list[ForecastPoint] | None:
+    """Extract per-timestamp PV forecast points from Solcast, RoofCast/HAFO, or Forecast.Solar payloads."""
+    if not timestamps or not isinstance(state_payload, dict):
+        return None
+
+    tz = _resolve_tz(timezone_name)
+    attrs = state_payload.get("attributes")
+    if not isinstance(attrs, dict):
+        attrs = {}
+
+    # 1. Solcast: attributes.detailedForecast or attributes.detailedHourly
+    for key, default_mins in (("detailedForecast", 30), ("detailedHourly", 60)):
+        items = attrs.get(key)
+        if isinstance(items, list) and items:
+            parsed: list[tuple[datetime, float, float | None, float | None]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                ts_raw = item.get("period_start") or item.get("start") or item.get("time")
+                p50 = _to_float(item.get("pv_estimate") if item.get("pv_estimate") is not None else item.get("value"))
+                if ts_raw is None or p50 is None:
+                    continue
+                try:
+                    start_dt = _parse_iso(str(ts_raw), default_tz=tz)
+                except ValueError:
+                    continue
+                parsed.append((start_dt, max(0.0, p50), _to_float(item.get("pv_estimate10")), _to_float(item.get("pv_estimate90"))))
+            if parsed:
+                return _align_pv_intervals_to_timestamps(
+                    _build_pv_intervals(parsed, timedelta(minutes=default_mins)),
+                    timestamps,
+                    tz,
+                )
+
+    # 2. RoofCast / HAFO: attributes.forecast
+    fc_items = attrs.get("forecast")
+    if isinstance(fc_items, list) and fc_items:
+        parsed_fc: list[tuple[datetime, float, float | None, float | None]] = []
+        for item in fc_items:
+            if not isinstance(item, dict):
+                continue
+            ts_raw = item.get("time") or item.get("datetime") or item.get("start")
+            p50 = _to_float(item.get("value") if item.get("value") is not None else item.get("pv"))
+            if ts_raw is None or p50 is None:
+                continue
+            try:
+                start_dt = _parse_iso(str(ts_raw), default_tz=tz)
+            except ValueError:
+                continue
+            parsed_fc.append((start_dt, max(0.0, p50), _to_float(item.get("p10")), _to_float(item.get("p90"))))
+        if parsed_fc:
+            return _align_pv_intervals_to_timestamps(
+                _build_pv_intervals(parsed_fc, timedelta(hours=1)),
+                timestamps,
+                tz,
+            )
+
+    # 3. Forecast.Solar: attributes.watts ({timestamp: watts})
+    watts_map = attrs.get("watts")
+    if isinstance(watts_map, dict) and watts_map:
+        parsed_w: list[tuple[datetime, float, float | None, float | None]] = []
+        for ts_key, raw_w in watts_map.items():
+            w_val = _to_float(raw_w)
+            if w_val is None:
+                continue
+            try:
+                start_dt = _parse_iso(str(ts_key), default_tz=tz)
+            except ValueError:
+                continue
+            parsed_w.append((start_dt, max(0.0, w_val / 1000.0), None, None))
+        if parsed_w:
+            return _align_pv_intervals_to_timestamps(
+                _build_pv_intervals(parsed_w, timedelta(hours=1)),
+                timestamps,
+                tz,
+            )
+
+    return None
+
+
+def find_solar_surplus_window(
+    steered_load: list[ForecastPoint],
+    pv_forecast: list[ForecastPoint],
+    step_minutes: int,
+    window_hours: float = 3.0,
+) -> SolarSurplusWindow | None:
+    """Find the highest-surplus contiguous window where PV generation exceeds steered load."""
+    n = min(len(steered_load), len(pv_forecast))
+    if n == 0:
+        return None
+
+    step_hours = step_minutes / 60.0
+    window_steps = min(n, max(1, int(round(window_hours / step_hours))))
+    surplus_kw = [
+        float(pv_forecast[i].p50) - float(steered_load[i].p50)
+        for i in range(n)
+    ]
+
+    best_start = 0
+    best_avg = float("-inf")
+    for start in range(0, n - window_steps + 1):
+        avg_s = sum(surplus_kw[start : start + window_steps]) / window_steps
+        if avg_s > best_avg:
+            best_avg = avg_s
+            best_start = start
+
+    if best_avg < 0.1:
+        return None
+
+    best_end = best_start + window_steps - 1
+    total_kwh = sum(max(0.0, surplus_kw[j]) * step_hours for j in range(best_start, best_end + 1))
+    end_dt = _parse_iso(steered_load[best_end].time) + timedelta(minutes=step_minutes)
+    return SolarSurplusWindow(
+        start_time=steered_load[best_start].time,
+        end_time=end_dt.isoformat(),
+        duration_hours=round(window_steps * step_hours, 2),
+        avg_surplus_kw=round(best_avg, 4),
+        total_surplus_kwh=round(total_kwh, 4),
+        starts_in_minutes=best_start * step_minutes,
+    )
+
+
 def build_tariff_schedule(
     timestamps: list[str],
     profile: str = "tou_peak_offpeak",
@@ -488,6 +684,11 @@ def evaluate_tariff(
         )
 
     plunge_pricing = any(s.tier == "plunge" or s.import_rate <= 0.0 for s in slots[:n])
+    solar_surplus_window = find_solar_surplus_window(
+        steered_load=steered_load[:n],
+        pv_forecast=pv_forecast,
+        step_minutes=step_minutes,
+    )
 
     return TariffSummary(
         profile=resolved_profile,
@@ -500,6 +701,7 @@ def evaluate_tariff(
         plunge_pricing=plunge_pricing,
         next_cheap_window=next_cheap_window,
         next_peak_window=next_peak_window,
+        solar_surplus_window=solar_surplus_window,
         net_cost_p50=net_cost_p50,
         baseline_net_cost_p50=baseline_net_cost_p50,
         standing_charge_total=standing_total,

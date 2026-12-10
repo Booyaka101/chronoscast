@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Settings
+from .models import DataQualityReport
 
 _IGNORED_STATES = {"unavailable", "unknown", "none", ""}
 
@@ -34,6 +35,32 @@ def _to_naive_utc_timestamp(dt: datetime | pd.Timestamp | None) -> pd.Timestamp:
     return ts
 
 
+def _resample_clean_series(
+    clean_df: pd.DataFrame,
+    step_minutes: int,
+    max_gap_hours: float,
+) -> tuple[pd.DataFrame, int]:
+    """Resample a validated (timestamp, value) DataFrame onto a uniform tz-naive UTC grid."""
+    if clean_df.empty:
+        empty = pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")})
+        return empty, 0
+
+    grouped = clean_df.groupby("timestamp", as_index=True)["value"].mean().sort_index()
+    freq = f"{step_minutes}min"
+    resampled = grouped.resample(freq).mean()
+    gaps_filled = int(resampled.isna().sum())
+
+    ffill_limit = max(1, int(round(max(0.0, max_gap_hours) * 60.0 / step_minutes)))
+    filled = resampled.ffill(limit=ffill_limit)
+    filled = filled.interpolate(method="linear", limit_direction="both").ffill().bfill()
+
+    out = filled.reset_index()
+    out.columns = ["timestamp", "value"]
+    out["timestamp"] = pd.to_datetime(out["timestamp"]).dt.tz_localize(None)
+    out["value"] = out["value"].astype("float64")
+    return out, gaps_filled
+
+
 def resample_series_df(
     raw_df: pd.DataFrame,
     step_minutes: int = 60,
@@ -54,22 +81,143 @@ def resample_series_df(
         }
     )
     df = df.dropna(subset=["timestamp", "value"])
-    if df.empty:
-        return pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")})
-
-    df = df.groupby("timestamp", as_index=True)["value"].mean().sort_index()
-    freq = f"{step_minutes}min"
-    resampled = df.resample(freq).mean()
-
-    ffill_limit = max(1, int(round(max(0.0, max_gap_hours) * 60.0 / step_minutes)))
-    filled = resampled.ffill(limit=ffill_limit)
-    filled = filled.interpolate(method="linear", limit_direction="both").ffill().bfill()
-
-    out = filled.reset_index()
-    out.columns = ["timestamp", "value"]
-    out["timestamp"] = pd.to_datetime(out["timestamp"]).dt.tz_localize(None)
-    out["value"] = out["value"].astype("float64")
+    out, _ = _resample_clean_series(df, step_minutes=step_minutes, max_gap_hours=max_gap_hours)
     return out
+
+
+def sanitize_meter_series(
+    raw_df: pd.DataFrame,
+    step_minutes: int = 60,
+    max_gap_hours: float = 2.0,
+    unit_mode: str = "auto",
+    max_kw_clamp: float = 50.0,
+) -> tuple[pd.DataFrame, DataQualityReport]:
+    """Clean messy meter telemetry (unavailable states, kWh resets, W->kW, spikes, gaps) with a DataQualityReport."""
+    if step_minutes <= 0:
+        raise ValueError(f"step_minutes must be positive, got {step_minutes}")
+    if raw_df is None or raw_df.empty:
+        empty = pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")})
+        return empty, DataQualityReport(
+            rows_in=0,
+            rows_out=0,
+            gaps_filled=0,
+            unavailable_dropped=0,
+            counter_resets_handled=0,
+            outliers_clamped=0,
+            unit_converted="kW",
+        )
+    if "timestamp" not in raw_df.columns or "value" not in raw_df.columns:
+        raise ValueError("raw_df must contain 'timestamp' and 'value' columns")
+
+    rows_in = len(raw_df)
+    ts = _to_naive_utc_series(raw_df["timestamp"])
+    raw_vals = raw_df["value"]
+    if not pd.api.types.is_numeric_dtype(raw_vals):
+        str_vals = raw_vals.astype(str).str.strip()
+        ignored_mask = str_vals.str.lower().isin(_IGNORED_STATES)
+        num_vals = pd.to_numeric(raw_vals.where(~ignored_mask), errors="coerce")
+    else:
+        num_vals = pd.to_numeric(raw_vals, errors="coerce")
+
+    valid_mask = ts.notna() & num_vals.notna() & np.isfinite(num_vals.to_numpy(dtype=float, na_value=np.nan))
+    unavailable_dropped = int((~valid_mask).sum())
+
+    if not valid_mask.any():
+        empty = pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")})
+        return empty, DataQualityReport(
+            rows_in=rows_in,
+            rows_out=0,
+            gaps_filled=0,
+            unavailable_dropped=unavailable_dropped,
+            counter_resets_handled=0,
+            outliers_clamped=0,
+            unit_converted="kW",
+        )
+
+    clean = pd.DataFrame(
+        {
+            "timestamp": ts[valid_mask],
+            "value": num_vals[valid_mask].astype("float64"),
+        }
+    )
+    clean = clean.groupby("timestamp", as_index=False)["value"].mean().sort_values("timestamp").reset_index(drop=True)
+
+    vals = clean["value"].to_numpy(dtype=float)
+    counter_resets_handled = 0
+    is_cumulative = False
+    unit_converted = "kW"
+
+    if len(vals) >= 3:
+        diffs = np.diff(vals)
+        dt_secs = np.diff(clean["timestamp"].to_numpy()).astype("timedelta64[s]").astype(float)
+        dt_hours = np.maximum(dt_secs / 3600.0, 1e-3)
+        pos_diffs = diffs[diffs > 1e-9]
+        neg_indices = np.where(diffs < -1e-6)[0]
+        non_decreasing_frac = float(np.mean(diffs >= -1e-6))
+        med_pos_delta = float(np.median(pos_diffs)) if pos_diffs.size > 0 else 0.0
+        total_pos_gain = float(np.sum(pos_diffs)) if pos_diffs.size > 0 else 0.0
+        max_allowed_resets = max(1, len(vals) // 24)
+        all_drops_are_resets = bool(
+            len(neg_indices) <= max_allowed_resets
+            and all(
+                vals[idx + 1] <= 0.25 * max(vals[idx], 1e-6)
+                or (vals[idx + 1] <= 2.0 * med_pos_delta and vals[idx + 1] < 0.5 * vals[idx])
+                for idx in neg_indices
+            )
+        )
+        min_monotone_frac = 0.80 if len(vals) < 8 else 0.88
+
+        if unit_mode == "energy_kwh" or (
+            unit_mode == "auto"
+            and non_decreasing_frac >= min_monotone_frac
+            and all_drops_are_resets
+            and med_pos_delta > 0.0
+            and total_pos_gain > 4.0 * med_pos_delta
+            and bool(np.all(vals >= -1e-6))
+        ):
+            is_cumulative = True
+            unit_converted = "kWh -> kW"
+            kw_vals = np.zeros_like(vals)
+            for idx in range(1, len(vals)):
+                delta = diffs[idx - 1]
+                if delta < -1e-6:
+                    counter_resets_handled += 1
+                    interval_energy = max(0.0, vals[idx])
+                else:
+                    interval_energy = max(0.0, delta)
+                kw_vals[idx] = interval_energy / dt_hours[idx - 1]
+            if len(kw_vals) > 1:
+                kw_vals[0] = kw_vals[1]
+            vals = kw_vals
+
+    med_val = float(np.median(vals)) if vals.size > 0 else 0.0
+    if unit_mode == "power_w" or (unit_mode == "auto" and med_val > 50.0):
+        vals = vals / 1000.0
+        unit_converted = "W -> kW" if not is_cumulative else "Wh -> kW"
+
+    outliers_clamped = 0
+    if vals.size > 0:
+        q1, q3 = np.percentile(vals, [25.0, 75.0])
+        iqr = float(q3 - q1)
+        upper_cap = float(max_kw_clamp)
+        if iqr > 0.05:
+            upper_cap = min(upper_cap, float(q3 + 8.0 * iqr))
+        outlier_mask = (vals < 0.0) | (vals > upper_cap)
+        outliers_clamped = int(np.sum(outlier_mask))
+        vals = np.clip(vals, 0.0, upper_cap)
+
+    clean["value"] = vals
+    out, gaps_filled = _resample_clean_series(clean, step_minutes=step_minutes, max_gap_hours=max_gap_hours)
+    report = DataQualityReport(
+        rows_in=rows_in,
+        rows_out=len(out),
+        gaps_filled=gaps_filled,
+        unavailable_dropped=unavailable_dropped,
+        counter_resets_handled=counter_resets_handled,
+        outliers_clamped=outliers_clamped,
+        unit_converted=unit_converted,
+    )
+    return out, report
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -310,8 +458,12 @@ def _detect_csv_columns(df: pd.DataFrame) -> tuple[str, str]:
     return ts_col, val_col
 
 
-def parse_uploaded_csv_bytes(raw_bytes: bytes, step_minutes: int = 60) -> pd.DataFrame:
-    """Parse uploaded CSV bytes (standard, Home Assistant export, or auto-detected) into tz-naive UTC series."""
+def parse_uploaded_csv_bytes_with_report(
+    raw_bytes: bytes,
+    step_minutes: int = 60,
+    unit_mode: str = "auto",
+) -> tuple[pd.DataFrame, DataQualityReport]:
+    """Parse uploaded CSV bytes (standard, HA export, or auto-detected) and return cleaned series + quality report."""
     if not raw_bytes or not raw_bytes.strip():
         raise ValueError("Uploaded CSV is empty")
 
@@ -337,29 +489,33 @@ def parse_uploaded_csv_bytes(raw_bytes: bytes, step_minutes: int = 60) -> pd.Dat
     lower_cols = {str(c).strip().lower(): str(c) for c in df.columns}
     work = df.copy()
 
-    # Clean Home Assistant non-numeric states and pick primary entity when multiple entities exist
-    val_str = work[val_col].astype(str).str.strip()
-    work = work[~val_str.str.lower().isin(_IGNORED_STATES)].copy()
-    work["_numeric_val"] = pd.to_numeric(work[val_col], errors="coerce")
-    work = work.dropna(subset=["_numeric_val"])
-
-    if "entity_id" in lower_cols and not work.empty:
+    if "entity_id" in lower_cols:
         ent_col = lower_cols["entity_id"]
-        entities = [str(e).strip() for e in work[ent_col].dropna().unique() if str(e).strip()]
-        if len(entities) > 1:
+        num_probe = pd.to_numeric(work[val_col], errors="coerce")
+        valid_entities = [
+            str(e).strip()
+            for e in work.loc[num_probe.notna(), ent_col].dropna().unique()
+            if str(e).strip()
+        ]
+        if len(valid_entities) > 1:
             preferred = next(
-                (e for e in entities if any(k in e.lower() for k in ("load", "power", "consumption", "energy"))),
-                entities[0],
+                (e for e in valid_entities if any(k in e.lower() for k in ("load", "power", "consumption", "energy"))),
+                valid_entities[0],
             )
             work = work[work[ent_col].astype(str).str.strip() == preferred]
+        elif len(valid_entities) == 1:
+            work = work[work[ent_col].astype(str).str.strip() == valid_entities[0]]
 
-    if work.empty:
-        raise ValueError("Uploaded CSV contains no valid numeric rows")
-
-    renamed = pd.DataFrame({"timestamp": work[ts_col], "value": work["_numeric_val"]})
-    out = resample_series_df(renamed, step_minutes=step_minutes)
+    renamed = pd.DataFrame({"timestamp": work[ts_col], "value": work[val_col]})
+    out, report = sanitize_meter_series(renamed, step_minutes=step_minutes, unit_mode=unit_mode)
     if out.empty:
         raise ValueError("Uploaded CSV contains no valid timestamp/value pairs")
+    return out, report
+
+
+def parse_uploaded_csv_bytes(raw_bytes: bytes, step_minutes: int = 60) -> pd.DataFrame:
+    """Parse uploaded CSV bytes (standard, Home Assistant export, or auto-detected) into tz-naive UTC series."""
+    out, _ = parse_uploaded_csv_bytes_with_report(raw_bytes, step_minutes=step_minutes)
     return out
 
 

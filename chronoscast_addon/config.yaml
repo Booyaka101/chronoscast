@@ -1,0 +1,53 @@
+name: "ChronosCast"
+version: "1.0.0"
+slug: "chronoscast"
+description: "Text-steered household electrical load, solar PV, and tariff forecaster powered by Amazon Chronos-3"
+url: "https://github.com/Booyaka101/chronoscast"
+arch:
+  - amd64
+  - aarch64
+ingress: true
+ingress_port: 8790
+panel_icon: "mdi:chart-bell-curve-cumulative"
+panel_title: "ChronosCast"
+homeassistant_api: true
+startup: application
+boot: auto
+ports:
+  "8790/tcp": 8790
+options:
+  model_id: "amazon/chronos-3-tiny"
+  tariff_profile: "tou_peak_offpeak"
+  tariff_per_kwh: 0.28
+  export_tariff_per_kwh: 0.08
+  standing_charge_per_day: 0.45
+  currency: "USD"
+  timezone: "UTC"
+  open_meteo_lat: 52.52
+  open_meteo_lon: 13.41
+  ha_tariff_entity: ""
+  ha_pv_forecast_entity: ""
+  emhass_url: ""
+  ollama_url: ""
+  ollama_model: "llama3.2"
+  pv_dampening: 1.0
+  conformal_calibrate: false
+  auto_publish: false
+schema:
+  model_id: "list(amazon/chronos-3-tiny|amazon/chronos-3-mini|amazon/chronos-3-small|amazon/chronos-3-base)"
+  tariff_profile: "list(flat|tou_peak_offpeak|dynamic_spot|custom)"
+  tariff_per_kwh: "float(0,)"
+  export_tariff_per_kwh: "float(0,)"
+  standing_charge_per_day: "float(0,)"
+  currency: str
+  timezone: str
+  open_meteo_lat: float
+  open_meteo_lon: float
+  ha_tariff_entity: "str?"
+  ha_pv_forecast_entity: "str?"
+  emhass_url: "str?"
+  ollama_url: "str?"
+  ollama_model: str
+  pv_dampening: "float(0.1,1.5)"
+  conformal_calibrate: bool
+  auto_publish: bool

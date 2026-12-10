@@ -27,7 +27,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.datastructures import UploadFile
 
 from chronoscast import __version__
-from chronoscast.calibration import CalibrationStore
+from chronoscast.calibration import CalibrationStore, run_real_chronos_backtest
 from chronoscast.config import Settings, get_settings, save_settings
 from chronoscast.covariates import fetch_ha_calendar_events, fetch_weather_covariates
 from chronoscast.forecaster import get_forecaster
@@ -36,15 +36,19 @@ from chronoscast.ingest_ha import (
     load_ha_history,
     load_ha_rest,
     load_ha_sqlite,
-    parse_uploaded_csv_bytes,
+    parse_uploaded_csv_bytes_with_report,
+    sanitize_meter_series,
 )
 from chronoscast.models import (
     AggregateSummary,
+    BacktestRequest,
+    BacktestResponse,
     CalibrationMetrics,
     CalibrationRunSummary,
     ConnectionTargetStatus,
     ConnectionTestRequest,
     ConnectionTestResult,
+    DataQualityReport,
     EmhassMpcPayload,
     ForecastPoint,
     ForecastRequest,
@@ -69,6 +73,7 @@ from chronoscast.publishers import (
 from chronoscast.tariffs import (
     build_tariff_schedule,
     evaluate_tariff,
+    extract_ha_pv_forecast,
     extract_ha_tariff_rates,
 )
 
@@ -274,17 +279,23 @@ def _record_calibration_run(
         logger.debug("Skipping calibration run record: %s", exc)
 
 
-def fetch_ha_tariff_rates(
-    settings: Settings,
-    timestamps: list[str],
-    timezone_name: str = "UTC",
-) -> tuple[list[float] | None, str]:
-    """Fetch live tariff rates from a configured Home Assistant sensor entity."""
-    entity_id = (settings.ha_tariff_entity or "").strip()
-    if not (settings.ha_url and settings.ha_token and entity_id) or not timestamps:
-        return None, "profile"
+def _apply_supervisor_defaults(settings: Settings) -> Settings:
+    """Auto-wire Home Assistant Supervisor API credentials inside HAOS add-on containers."""
+    supervisor_token = os.environ.get("SUPERVISOR_TOKEN", "").strip()
+    if supervisor_token and not (settings.ha_url or "").strip():
+        updates: dict[str, Any] = {"ha_url": "http://supervisor/core"}
+        if not (settings.ha_token or "").strip():
+            updates["ha_token"] = supervisor_token
+        return settings.model_copy(update=updates)
+    return settings
 
-    url = f"{settings.ha_url.rstrip('/')}/api/states/{entity_id}"
+
+def _fetch_ha_entity_state(settings: Settings, entity_id: str) -> dict[str, Any] | None:
+    """Fetch a Home Assistant entity state payload via REST API, returning None on error."""
+    clean_entity = (entity_id or "").strip()
+    if not (settings.ha_url and settings.ha_token and clean_entity):
+        return None
+    url = f"{settings.ha_url.rstrip('/')}/api/states/{clean_entity}"
     headers = {
         "Authorization": f"Bearer {settings.ha_token}",
         "Content-Type": "application/json",
@@ -295,16 +306,47 @@ def fetch_ha_tariff_rates(
             resp.raise_for_status()
             payload = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("Failed to fetch HA tariff entity %s: %s", entity_id, exc)
-        return None, "profile"
+        logger.warning("Failed to fetch HA entity %s: %s", clean_entity, exc)
+        return None
+    return payload if isinstance(payload, dict) else None
 
-    if not isinstance(payload, dict):
+
+def fetch_ha_tariff_rates(
+    settings: Settings,
+    timestamps: list[str],
+    timezone_name: str = "UTC",
+) -> tuple[list[float] | None, str]:
+    """Fetch live tariff rates from a configured Home Assistant sensor entity."""
+    entity_id = (settings.ha_tariff_entity or "").strip()
+    if not timestamps:
+        return None, "profile"
+    payload = _fetch_ha_entity_state(settings, entity_id)
+    if payload is None:
         return None, "profile"
 
     rates = extract_ha_tariff_rates(payload, timestamps, timezone_name=timezone_name)
     if not rates:
         return None, "profile"
     return rates, f"ha_sensor:{entity_id}"
+
+
+def fetch_ha_pv_forecast(
+    settings: Settings,
+    timestamps: list[str],
+    timezone_name: str = "UTC",
+) -> tuple[list[ForecastPoint] | None, str]:
+    """Fetch external PV forecast points from a configured Home Assistant sensor entity."""
+    entity_id = (settings.ha_pv_forecast_entity or "").strip()
+    if not timestamps:
+        return None, "chronos-3"
+    payload = _fetch_ha_entity_state(settings, entity_id)
+    if payload is None:
+        return None, "chronos-3"
+
+    points = extract_ha_pv_forecast(payload, timestamps, timezone_name=timezone_name)
+    if not points:
+        return None, "chronos-3"
+    return points, f"ha_sensor:{entity_id}"
 
 
 def _has_ha_actuals_source(settings: Settings) -> bool:
@@ -373,76 +415,80 @@ def _resolve_uploaded_csv_path(
     csv_path: str | None,
     csv_upload_id: str | None,
     settings: Settings,
-) -> str | None:
+) -> tuple[str | None, DataQualityReport | None]:
     if csv_path is not None:
-        return csv_path
+        return csv_path, None
     if not csv_upload_id:
-        return None
+        return None, None
     safe_id = Path(csv_upload_id).name
     if safe_id != csv_upload_id or not safe_id or any(c in safe_id for c in ("/", "\\", "..")):
         raise ValueError("Invalid csv_upload_id")
-    candidate = Path(settings.data_dir) / "uploads" / f"{safe_id}.csv"
+    uploads_dir = Path(settings.data_dir) / "uploads"
+    candidate = uploads_dir / f"{safe_id}.csv"
     if not candidate.is_file():
         raise FileNotFoundError(f"Uploaded CSV '{csv_upload_id}' not found")
-    return str(candidate)
+    quality: DataQualityReport | None = None
+    quality_path = uploads_dir / f"{safe_id}.quality.json"
+    if quality_path.is_file():
+        try:
+            quality = DataQualityReport.model_validate_json(
+                quality_path.read_text(encoding="utf-8")
+            )
+        except Exception:
+            quality = None
+    return str(candidate), quality
 
 
-def run_forecast_pipeline(
-    req: ForecastRequest,
+def _load_history_and_quality(
+    entity_id: str,
     settings: Settings,
+    *,
+    step_minutes: int,
+    use_demo: bool,
     csv_path: str | None = None,
-) -> ForecastResponse:
-    """Execute end-to-end history, weather, Chronos-3 forecast, tariffs, and payload assembly."""
-    resolved_csv = _resolve_uploaded_csv_path(csv_path, req.csv_upload_id, settings)
+    csv_upload_id: str | None = None,
+) -> tuple[pd.DataFrame, DataQualityReport]:
+    resolved_csv, stored_quality = _resolve_uploaded_csv_path(
+        csv_path, csv_upload_id, settings
+    )
     if resolved_csv is not None:
         history_df = load_ha_history(
-            req.entity_id,
+            entity_id,
             settings,
             days=14,
-            step_minutes=req.step_minutes,
+            step_minutes=step_minutes,
             use_demo=False,
             csv_path=resolved_csv,
         )
     else:
         history_df = load_ha_history(
-            req.entity_id,
+            entity_id,
             settings,
             days=14,
-            step_minutes=req.step_minutes,
-            use_demo=req.use_demo,
+            step_minutes=step_minutes,
+            use_demo=use_demo,
         )
 
-    pv_history_df: pd.DataFrame | None = None
-    if req.pv_entity_id:
-        if req.use_demo:
-            demo_df = generate_demo_household_df(
-                days=14,
-                step_minutes=req.step_minutes,
-                include_pv=True,
-            )
-            if "pv_kw" in demo_df.columns:
-                pv_history_df = demo_df[["timestamp", "pv_kw"]].rename(
-                    columns={"pv_kw": "value"}
-                )
-                if len(pv_history_df) == len(history_df) and not history_df.empty:
-                    pv_history_df = pv_history_df.copy()
-                    pv_history_df["timestamp"] = history_df["timestamp"].values
-        else:
-            try:
-                pv_history_df = load_ha_history(
-                    req.pv_entity_id,
-                    settings,
-                    days=14,
-                    step_minutes=req.step_minutes,
-                    use_demo=False,
-                )
-            except Exception as exc:
-                logger.warning("Could not load PV history for %s: %s", req.pv_entity_id, exc)
-                pv_history_df = None
+    if stored_quality is not None:
+        return history_df, stored_quality
+    cleaned_df, quality_report = sanitize_meter_series(
+        history_df, step_minutes=step_minutes
+    )
+    return cleaned_df, quality_report
 
-    lat = req.latitude if req.latitude is not None else settings.open_meteo_lat
-    lon = req.longitude if req.longitude is not None else settings.open_meteo_lon
-    forecast_days = max(7, math.ceil(req.horizon_hours / 24))
+
+def _fetch_weather_for_history(
+    history_df: pd.DataFrame,
+    settings: Settings,
+    *,
+    horizon_hours: int,
+    step_minutes: int,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> tuple[pd.DataFrame, WeatherSummary]:
+    lat = latitude if latitude is not None else settings.open_meteo_lat
+    lon = longitude if longitude is not None else settings.open_meteo_lon
+    forecast_days = max(7, math.ceil(horizon_hours / 24))
     cache_dir = Path(settings.data_dir) / "weather_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -459,7 +505,7 @@ def run_forecast_pipeline(
         lon=lon,
         past_days=14,
         forecast_days=forecast_days,
-        step_minutes=req.step_minutes,
+        step_minutes=step_minutes,
         cache_dir=cache_dir,
         start_utc=start_utc,
     )
@@ -467,6 +513,51 @@ def run_forecast_pipeline(
         weather_raw
         if isinstance(weather_raw, WeatherSummary)
         else WeatherSummary.model_validate(weather_raw)
+    )
+    return weather_df, weather_summary
+
+
+def _expected_future_timestamps(
+    history_df: pd.DataFrame,
+    prediction_length: int,
+    step_minutes: int,
+) -> list[str]:
+    if history_df.empty:
+        return []
+    last_ts = pd.Timestamp(history_df["timestamp"].max())
+    if last_ts.tzinfo is not None:
+        last_ts = last_ts.tz_convert("UTC").tz_localize(None)
+    freq = "1h" if step_minutes == 60 else f"{step_minutes}min"
+    future_idx = pd.date_range(
+        start=last_ts + pd.Timedelta(minutes=step_minutes),
+        periods=prediction_length,
+        freq=freq,
+    )
+    return [pd.Timestamp(ts).tz_localize("UTC").isoformat() for ts in future_idx]
+
+
+def run_forecast_pipeline(
+    req: ForecastRequest,
+    settings: Settings,
+    csv_path: str | None = None,
+) -> ForecastResponse:
+    """Execute end-to-end history, weather, Chronos-3 forecast, tariffs, and payload assembly."""
+    history_df, data_quality = _load_history_and_quality(
+        req.entity_id,
+        settings,
+        step_minutes=req.step_minutes,
+        use_demo=req.use_demo,
+        csv_path=csv_path,
+        csv_upload_id=req.csv_upload_id,
+    )
+
+    weather_df, weather_summary = _fetch_weather_for_history(
+        history_df,
+        settings,
+        horizon_hours=req.horizon_hours,
+        step_minutes=req.step_minutes,
+        latitude=req.latitude,
+        longitude=req.longitude,
     )
 
     if req.calendar_events:
@@ -497,7 +588,54 @@ def run_forecast_pipeline(
             logger.debug("Conformal margin lookup skipped: %s", exc)
             conformal_margin = 0.0
 
+    tz_name = (req.timezone or settings.timezone or "UTC").strip() or "UTC"
     prediction_length = max(1, int(round(req.horizon_hours * 60 / req.step_minutes)))
+    expected_timestamps = _expected_future_timestamps(
+        history_df, prediction_length, req.step_minutes
+    )
+
+    effective_pv_entity = (
+        req.ha_pv_forecast_entity
+        if req.ha_pv_forecast_entity is not None
+        else settings.ha_pv_forecast_entity
+    ).strip()
+    pv_settings = (
+        settings.model_copy(update={"ha_pv_forecast_entity": effective_pv_entity})
+        if effective_pv_entity != (settings.ha_pv_forecast_entity or "").strip()
+        else settings
+    )
+    external_pv, pv_source = fetch_ha_pv_forecast(
+        pv_settings, expected_timestamps, tz_name
+    )
+
+    pv_history_df: pd.DataFrame | None = None
+    if external_pv is None and req.pv_entity_id:
+        if req.use_demo:
+            demo_df = generate_demo_household_df(
+                days=14,
+                step_minutes=req.step_minutes,
+                include_pv=True,
+            )
+            if "pv_kw" in demo_df.columns:
+                pv_history_df = demo_df[["timestamp", "pv_kw"]].rename(
+                    columns={"pv_kw": "value"}
+                )
+                if len(pv_history_df) == len(history_df) and not history_df.empty:
+                    pv_history_df = pv_history_df.copy()
+                    pv_history_df["timestamp"] = history_df["timestamp"].values
+        else:
+            try:
+                pv_history_df = load_ha_history(
+                    req.pv_entity_id,
+                    settings,
+                    days=14,
+                    step_minutes=req.step_minutes,
+                    use_demo=False,
+                )
+            except Exception as exc:
+                logger.warning("Could not load PV history for %s: %s", req.pv_entity_id, exc)
+                pv_history_df = None
+
     forecaster = get_forecaster(settings)
     result = forecaster.forecast(
         history_df=history_df,
@@ -524,12 +662,15 @@ def run_forecast_pipeline(
 
     baseline = _coerce_models(result.get("baseline") or [], ForecastPoint)
     steered = _coerce_models(result.get("steered") or [], ForecastPoint)
-    pv_forecast = _coerce_models(result.get("pv_forecast") or [], ForecastPoint)
+    pv_forecast = (
+        external_pv
+        if external_pv is not None
+        else _coerce_models(result.get("pv_forecast") or [], ForecastPoint)
+    )
     statements = _coerce_models(result.get("statements") or [], StatementRecord)
     aggregates = _coerce_models(result.get("aggregates") or [], AggregateSummary)
     history = _df_to_series_points(history_df)
 
-    tz_name = (req.timezone or settings.timezone or "UTC").strip() or "UTC"
     timestamps = [p.time for p in steered]
     ha_rates, tariff_source = fetch_ha_tariff_rates(settings, timestamps, tz_name)
     if ha_rates is None and req.tariff_profile == "custom" and req.custom_rates:
@@ -583,6 +724,8 @@ def run_forecast_pipeline(
         baseline=baseline,
         steered=steered,
         pv_forecast=pv_forecast,
+        pv_source=pv_source,
+        data_quality=data_quality,
         statements=statements,
         aggregates=aggregates,
         tariff=tariff_summary,
@@ -780,7 +923,7 @@ def _build_forecast_csv(forecast_resp: ForecastResponse) -> str:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
-    resolved_settings = settings or get_settings()
+    resolved_settings = _apply_supervisor_defaults(settings or get_settings())
     if resolved_settings.port == RESERVED_PORT:
         raise ValueError(
             f"Port {RESERVED_PORT} is reserved for claude-phone. Use port 8790 or another port."
@@ -808,6 +951,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = resolved_settings
     application.state.demo_cache = None
 
+    @application.middleware("http")
+    async def ingress_prefix_middleware(request: Request, call_next):
+        ingress_path = (request.headers.get("x-ingress-path") or "").strip().rstrip("/")
+        if ingress_path:
+            request.scope["root_path"] = ingress_path
+            raw_path = request.scope.get("path", "")
+            if raw_path == ingress_path or raw_path.startswith(f"{ingress_path}/"):
+                stripped = raw_path[len(ingress_path) :] or "/"
+                request.scope["path"] = stripped
+                request.scope["raw_path"] = stripped.encode("utf-8")
+        return await call_next(request)
+
     @application.get("/api/health")
     def get_health() -> dict[str, Any]:
         cfg: Settings = application.state.settings
@@ -824,6 +979,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tariff_profile": cfg.tariff_profile,
             "timezone": cfg.timezone,
             "ha_tariff_entity": cfg.ha_tariff_entity,
+            "ha_pv_forecast_entity": cfg.ha_pv_forecast_entity,
             "port": cfg.port,
         }
 
@@ -934,6 +1090,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pending_count=pending_count,
             detail=detail,
             summary=summary,
+        )
+
+    @application.post("/api/calibration/backtest", response_model=BacktestResponse)
+    def run_calibration_backtest(
+        req: BacktestRequest = Body(default_factory=BacktestRequest),
+    ) -> BacktestResponse:
+        cfg: Settings = application.state.settings
+        t0 = time.perf_counter()
+        try:
+            history_df, _ = _load_history_and_quality(
+                req.entity_id,
+                cfg,
+                step_minutes=req.step_minutes,
+                use_demo=req.use_demo,
+                csv_upload_id=req.csv_upload_id,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        weather_df, _ = _fetch_weather_for_history(
+            history_df,
+            cfg,
+            horizon_hours=req.horizon_hours,
+            step_minutes=req.step_minutes,
+        )
+        store = _get_calibration_store(cfg)
+        forecaster = get_forecaster(cfg)
+        runs_scored, resolved_model, resolved_device, summary, runs = (
+            run_real_chronos_backtest(
+                store,
+                forecaster,
+                history_df,
+                weather_df,
+                entity_id=req.entity_id,
+                model_id=req.model_id,
+                windows=req.windows,
+                horizon_hours=req.horizon_hours,
+                step_minutes=req.step_minutes,
+            )
+        )
+        return BacktestResponse(
+            runs_scored=runs_scored,
+            model_id=resolved_model,
+            device=resolved_device,
+            elapsed_seconds=round(time.perf_counter() - t0, 4),
+            summary=summary,
+            runs=runs,
         )
 
     @application.get("/api/scenarios", response_model=list[SavedScenario])
@@ -1106,7 +1311,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise HTTPException(status_code=400, detail="Invalid step_minutes") from exc
 
         try:
-            parsed_df = parse_uploaded_csv_bytes(raw_bytes, step_minutes=step_minutes)
+            parsed_df, data_quality = parse_uploaded_csv_bytes_with_report(
+                raw_bytes, step_minutes=step_minutes
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1119,6 +1326,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "%Y-%m-%dT%H:%M:%S+00:00"
         )
         out_df.to_csv(target_path, index=False)
+        (uploads_dir / f"{upload_id}.quality.json").write_text(
+            data_quality.model_dump_json(), encoding="utf-8"
+        )
 
         start_iso = pd.Timestamp(parsed_df["timestamp"].iloc[0]).tz_localize("UTC").isoformat()
         end_iso = pd.Timestamp(parsed_df["timestamp"].iloc[-1]).tz_localize("UTC").isoformat()
@@ -1130,6 +1340,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "end": end_iso,
             "mean_kw": round(float(parsed_df["value"].mean()), 4),
             "peak_kw": round(float(parsed_df["value"].max()), 4),
+            "data_quality": data_quality.model_dump(),
         }
 
     @application.post("/api/export/csv")
@@ -1167,7 +1378,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg: Settings = application.state.settings
         resolved_worker = (
             worker_url.strip().rstrip("/")
-            or str(request.base_url).rstrip("/")
+            or (
+                f"{request.url.scheme}://{request.url.netloc}"
+                if request.url.netloc
+                else ""
+            )
             or f"http://{cfg.host}:{cfg.port}"
         )
         resolved_emhass = emhass_url.strip().rstrip("/") or cfg.emhass_url

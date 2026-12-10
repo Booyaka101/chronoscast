@@ -10,6 +10,7 @@
     scenarios: [],
     horizonHours: 48,
     timezone: "UTC",
+    haPvForecastEntity: "",
     exportTariffPerKwh: 0.08,
     standingChargePerDay: 0.45,
     csvUploadId: null,
@@ -54,6 +55,7 @@
     cfgHaUrl: document.getElementById("cfg-ha-url"),
     cfgHaToken: document.getElementById("cfg-ha-token"),
     cfgHaTariffEntity: document.getElementById("cfg-ha-tariff-entity"),
+    cfgHaPvEntity: document.getElementById("cfg-ha-pv-entity"),
     cfgEmhassUrl: document.getElementById("cfg-emhass-url"),
     cfgOllamaUrl: document.getElementById("cfg-ollama-url"),
     cfgOllamaModel: document.getElementById("cfg-ollama-model"),
@@ -141,6 +143,7 @@
     calSparkSummary: document.getElementById("cal-spark-summary"),
     calRunsBody: document.getElementById("cal-runs-body"),
     calModeBadge: document.getElementById("cal-mode-badge"),
+    runBacktestBtn: document.getElementById("run-backtest-btn"),
     scoreRunsBtn: document.getElementById("score-runs-btn"),
     refreshCalBtn: document.getElementById("refresh-cal-btn"),
     tableTimeHeader: document.getElementById("table-time-header"),
@@ -363,9 +366,20 @@
     }
   }
 
-  /* HTTP helper */
+  /* HTTP helper (HAOS Ingress relative-URL safe) */
+  function apiUrl(path) {
+    const clean = String(path || "").replace(/^\/+/, "");
+    const base = new URL(window.location.href);
+    if (!base.pathname.endsWith("/") && !base.pathname.endsWith(".html")) {
+      base.pathname = `${base.pathname}/`;
+    }
+    base.search = "";
+    base.hash = "";
+    return new URL(clean, base.toString()).toString();
+  }
+
   async function fetchJson(url, options = undefined) {
-    const res = await fetch(url, options);
+    const res = await fetch(apiUrl(url), options);
     const text = await res.text();
     let payload = null;
     try {
@@ -459,10 +473,22 @@
     }
 
     const cheap = tariff.next_cheap_window;
-    if (cheap) {
+    const surplus = tariff.solar_surplus_window;
+    if (tariff.profile === "flat" && surplus) {
+      els.heroCheapCountdown.textContent = formatCountdown(surplus.starts_in_minutes);
+      els.heroCheapSpan.textContent = `Solar ${formatTzTimeOnly(surplus.start_time, tz)} - ${formatTzTimeOnly(surplus.end_time, tz)} ${tzShort}`;
+      els.heroCheapDetail.textContent = `Surplus ${Number(surplus.avg_surplus_kw).toFixed(1)} kW (${Number(surplus.total_surplus_kwh).toFixed(1)} kWh)`;
+    } else if (cheap) {
       els.heroCheapCountdown.textContent = formatCountdown(cheap.starts_in_minutes);
       els.heroCheapSpan.textContent = `${formatTzTimeOnly(cheap.start_time, tz)} - ${formatTzTimeOnly(cheap.end_time, tz)} ${tzShort}`;
-      els.heroCheapDetail.textContent = `Avg ${formatMoney(cheap.avg_rate, cur, 3)}/kWh · Est ${formatMoney(cheap.estimated_cost, cur, 2)}`;
+      const surplusNote = surplus
+        ? ` · Solar ${formatTzTimeOnly(surplus.start_time, tz)}-${formatTzTimeOnly(surplus.end_time, tz)} (${Number(surplus.avg_surplus_kw).toFixed(1)} kW)`
+        : "";
+      els.heroCheapDetail.textContent = `Avg ${formatMoney(cheap.avg_rate, cur, 3)}/kWh${surplusNote || ` · Est ${formatMoney(cheap.estimated_cost, cur, 2)}`}`;
+    } else if (surplus) {
+      els.heroCheapCountdown.textContent = formatCountdown(surplus.starts_in_minutes);
+      els.heroCheapSpan.textContent = `Solar ${formatTzTimeOnly(surplus.start_time, tz)} - ${formatTzTimeOnly(surplus.end_time, tz)} ${tzShort}`;
+      els.heroCheapDetail.textContent = `Surplus ${Number(surplus.avg_surplus_kw).toFixed(1)} kW (${Number(surplus.total_surplus_kwh).toFixed(1)} kWh)`;
     } else {
       els.heroCheapCountdown.textContent = "None";
       els.heroCheapSpan.textContent = "No window";
@@ -749,9 +775,13 @@
         r.skill_score !== undefined
     );
     if (els.calModeBadge) {
-      const hasLive = scoredRuns.some((r) => r.model_id && r.model_id !== "demo-backtest");
-      if (hasLive) {
+      const nonDemoRuns = scoredRuns.filter((r) => r.model_id && r.model_id !== "demo-backtest");
+      const hasLiveScored = nonDemoRuns.some((r) => r.scenario_text !== "Chronos-3 rolling backtest");
+      if (hasLiveScored) {
         els.calModeBadge.textContent = "Live Scored";
+        els.calModeBadge.classList.add("is-live");
+      } else if (nonDemoRuns.length > 0) {
+        els.calModeBadge.textContent = "Chronos-3 Backtest";
         els.calModeBadge.classList.add("is-live");
       } else if (scoredRuns.length > 0) {
         els.calModeBadge.textContent = "Demo Backtest";
@@ -1492,8 +1522,11 @@
     updateStatusPill();
 
     const tzShort = getTimeZoneShort(activeTimeZone());
+    const pvNote = data.pv_source && data.pv_source !== "chronos-3"
+      ? ` · PV ${data.pv_source.replace("ha_sensor:", "")}`
+      : "";
     const conformalNote = data.conformal_applied ? " · Conformal ON" : "";
-    els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m · ${tzShort}${conformalNote}`;
+    els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m · ${tzShort}${pvNote}${conformalNote}`;
 
     const hasSteered = Boolean((data.statements || []).length > 0 || els.scenarioInput.value.trim());
     els.resetScenarioBtn.hidden = !hasSteered;
@@ -1547,7 +1580,7 @@
       delBtn.textContent = "\u00D7";
       delBtn.addEventListener("click", async () => {
         try {
-          await fetchJson(`/api/scenarios/${sc.id}`, { method: "DELETE" });
+          await fetchJson(`api/scenarios/${sc.id}`, { method: "DELETE" });
           await refreshScenarios();
           showBanner(`Deleted scenario "${sc.name}".`);
         } catch (err) {
@@ -1562,7 +1595,7 @@
 
   async function refreshScenarios() {
     try {
-      const data = await fetchJson("/api/scenarios");
+      const data = await fetchJson("api/scenarios");
       const list = Array.isArray(data) ? data : (data.scenarios || []);
       renderSavedScenarios(list);
     } catch {
@@ -1578,7 +1611,7 @@
     }
     const name = els.scenarioNameInput.value.trim() || scenarioText.slice(0, 28);
     try {
-      await fetchJson("/api/scenarios", {
+      await fetchJson("api/scenarios", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1597,6 +1630,17 @@
     }
   }
 
+  function formatDataQuality(dq, rowsFallback) {
+    if (!dq) return `${rowsFallback} rows`;
+    const parts = [`${dq.rows_out ?? rowsFallback} rows`];
+    if (dq.unit_converted && dq.unit_converted !== "kW") parts.push(dq.unit_converted);
+    if (dq.counter_resets_handled > 0) parts.push(`${dq.counter_resets_handled} reset${dq.counter_resets_handled > 1 ? "s" : ""}`);
+    if (dq.outliers_clamped > 0) parts.push(`${dq.outliers_clamped} spike${dq.outliers_clamped > 1 ? "s" : ""}`);
+    if (dq.gaps_filled > 0) parts.push(`${dq.gaps_filled} gap${dq.gaps_filled > 1 ? "s" : ""} filled`);
+    if (dq.unavailable_dropped > 0) parts.push(`${dq.unavailable_dropped} dropped`);
+    return parts.join(" · ");
+  }
+
   /* CSV Upload */
   async function uploadCsvFile(file) {
     if (!file) return;
@@ -1605,7 +1649,7 @@
       const formData = new FormData();
       formData.append("file", file);
       formData.append("step_minutes", els.resolutionSelect.value || "60");
-      const res = await fetch("/api/upload-csv", {
+      const res = await fetch(apiUrl("api/upload-csv"), {
         method: "POST",
         body: formData,
       });
@@ -1615,7 +1659,8 @@
       }
       state.csvUploadId = data.upload_id;
       state.csvFilename = file.name;
-      els.csvUploadStatus.textContent = `${file.name}: ${data.rows} rows (mean ${Number(data.mean_kw).toFixed(2)} kW)`;
+      const dqSummary = formatDataQuality(data.data_quality, data.rows);
+      els.csvUploadStatus.textContent = `${file.name}: ${dqSummary} (mean ${Number(data.mean_kw).toFixed(2)} kW)`;
       els.sourceSelect.value = "csv";
       updateOptionsSummary();
       await runForecast();
@@ -1662,6 +1707,7 @@
     els.cfgHaUrl.value = cfg.ha_url || "";
     els.cfgHaToken.value = cfg.ha_token || "";
     els.cfgHaTariffEntity.value = cfg.ha_tariff_entity || "";
+    if (els.cfgHaPvEntity) els.cfgHaPvEntity.value = cfg.ha_pv_forecast_entity || "";
     els.cfgEmhassUrl.value = cfg.emhass_url || "";
     els.cfgOllamaUrl.value = cfg.ollama_url || "";
     els.cfgOllamaModel.value = cfg.ollama_model || "llama3.2";
@@ -1693,7 +1739,7 @@
     els.connTestResults.hidden = true;
     els.settingsDialog.showModal();
     try {
-      const cfg = await fetchJson("/api/settings");
+      const cfg = await fetchJson("api/settings");
       populateSettingsForm(cfg);
     } catch (err) {
       showBanner(`Failed to load settings: ${err.message}`, true, els.settingsStatus);
@@ -1705,7 +1751,7 @@
     els.connTestResults.hidden = false;
     els.connTestResults.textContent = "Testing endpoints...";
     try {
-      const result = await fetchJson("/api/connections/test", {
+      const result = await fetchJson("api/connections/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1751,6 +1797,7 @@
       ha_url: els.cfgHaUrl.value.trim(),
       ha_token: els.cfgHaToken.value.trim(),
       ha_tariff_entity: els.cfgHaTariffEntity.value.trim(),
+      ha_pv_forecast_entity: els.cfgHaPvEntity ? els.cfgHaPvEntity.value.trim() : "",
       emhass_url: els.cfgEmhassUrl.value.trim(),
       ollama_url: els.cfgOllamaUrl.value.trim(),
       ollama_model: els.cfgOllamaModel.value.trim() || "llama3.2",
@@ -1767,13 +1814,15 @@
     };
 
     try {
-      const updated = await fetchJson("/api/settings", {
+      const updated = await fetchJson("api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const prevTz = state.timezone;
+      const prevPvEntity = state.haPvForecastEntity;
       state.timezone = updated.timezone || chosenTz || "UTC";
+      state.haPvForecastEntity = updated.ha_pv_forecast_entity ?? payload.ha_pv_forecast_entity;
       els.modelSelect.value = updated.model_id || payload.model_id;
       els.tariffProfileSelect.value = updated.tariff_profile || payload.tariff_profile;
       els.tariffInput.value = updated.tariff_per_kwh ?? payload.tariff_per_kwh;
@@ -1785,9 +1834,9 @@
       updateOptionsSummary();
 
       els.settingsDialog.close();
-      const health = await fetchJson("/api/health");
+      const health = await fetchJson("api/health");
       renderHealth(health);
-      if (state.forecast && prevTz !== state.timezone) {
+      if (state.forecast && (prevTz !== state.timezone || prevPvEntity !== state.haPvForecastEntity)) {
         await runForecast();
       }
       showBanner("Settings saved.");
@@ -1799,8 +1848,8 @@
   async function loadHaSnippet() {
     try {
       const entityId = els.entityInput.value.trim() || "sensor.home_power";
-      const workerUrl = window.location.origin;
-      const data = await fetchJson(`/api/ha-snippet?worker_url=${encodeURIComponent(workerUrl)}&entity_id=${encodeURIComponent(entityId)}`);
+      const workerUrl = new URL(".", window.location.href).toString().replace(/\/+$/, "");
+      const data = await fetchJson(`api/ha-snippet?worker_url=${encodeURIComponent(workerUrl)}&entity_id=${encodeURIComponent(entityId)}`);
       els.haYamlView.textContent = data.yaml || "# No YAML returned";
       state.haYamlLoaded = true;
     } catch (err) {
@@ -1810,7 +1859,7 @@
 
   async function refreshCalibration() {
     try {
-      const cal = await fetchJson("/api/calibration");
+      const cal = await fetchJson("api/calibration");
       state.calibration = cal;
       renderCalibration(cal);
     } catch (err) {
@@ -1822,13 +1871,49 @@
     if (!els.scoreRunsBtn) return;
     els.scoreRunsBtn.disabled = true;
     try {
-      const resp = await fetchJson("/api/calibration/score", { method: "POST" });
+      const resp = await fetchJson("api/calibration/score", { method: "POST" });
       await refreshCalibration();
       showBanner(resp.detail || `Scored ${resp.scored_count} runs (${resp.pending_count} pending).`);
     } catch (err) {
       showBanner(`Scoring failed: ${err.message}`, true);
     } finally {
       els.scoreRunsBtn.disabled = false;
+    }
+  }
+
+  async function runChronosBacktest() {
+    if (!els.runBacktestBtn) return;
+    const origText = els.runBacktestBtn.textContent;
+    els.runBacktestBtn.disabled = true;
+    els.runBacktestBtn.textContent = "Running Backtest...";
+    try {
+      const sourceMode = els.sourceSelect.value;
+      const resp = await fetchJson("api/calibration/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          entity_id: els.entityInput.value.trim() || "sensor.home_power",
+          model_id: els.modelSelect.value || null,
+          windows: 3,
+          horizon_hours: 24,
+          step_minutes: Number(els.resolutionSelect.value) || 60,
+          use_demo: sourceMode === "demo",
+          csv_upload_id: sourceMode === "csv" ? state.csvUploadId : null,
+        }),
+      });
+      renderCalibration({
+        summary: resp.summary,
+        runs: resp.runs || [],
+        hourly_profile: state.calibration?.hourly_profile || [],
+      });
+      await refreshCalibration();
+      const shortModel = String(resp.model_id || "chronos-3").replace("amazon/", "");
+      showBanner(`Scored ${resp.runs_scored} ${shortModel} backtest windows in ${Number(resp.elapsed_seconds).toFixed(2)}s.`);
+    } catch (err) {
+      showBanner(`Backtest failed: ${err.message}`, true);
+    } finally {
+      els.runBacktestBtn.disabled = false;
+      els.runBacktestBtn.textContent = origText;
     }
   }
 
@@ -1848,6 +1933,7 @@
         export_tariff_per_kwh: state.exportTariffPerKwh,
         standing_charge_per_day: state.standingChargePerDay,
         timezone: state.timezone || "UTC",
+        ha_pv_forecast_entity: state.haPvForecastEntity || null,
         pv_dampening: Number(els.pvDampeningInput.value) || 1.0,
         conformal_calibrate: els.conformalCheckbox.checked,
         use_demo: sourceMode === "demo",
@@ -1857,7 +1943,7 @@
         throw new Error("Please upload a CSV file before running with Uploaded CSV source.");
       }
 
-      const data = await fetchJson("/api/forecast", {
+      const data = await fetchJson("api/forecast", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -1885,7 +1971,7 @@
   async function downloadCsvExport() {
     if (!state.forecast) return;
     try {
-      const res = await fetch("/api/export/csv", {
+      const res = await fetch(apiUrl("api/export/csv"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(state.forecast),
@@ -2138,6 +2224,9 @@
       showTooltipAtIndex(next);
     });
 
+    if (els.runBacktestBtn) {
+      els.runBacktestBtn.addEventListener("click", runChronosBacktest);
+    }
     if (els.scoreRunsBtn) {
       els.scoreRunsBtn.addEventListener("click", scoreRealizedRuns);
     }
@@ -2166,7 +2255,7 @@
           source_entity: state.forecast.entity_id,
           forecast: state.forecast.steered,
         };
-        const resp = await fetchJson("/api/publish/hafo", {
+        const resp = await fetchJson("api/publish/hafo", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -2181,7 +2270,7 @@
       if (!state.forecast) return;
       try {
         const em = state.forecast.emhass_payload;
-        const resp = await fetchJson("/api/publish/emhass", {
+        const resp = await fetchJson("api/publish/emhass", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2209,11 +2298,11 @@
     updateOptionsSummary();
 
     const [healthRes, demoRes, calRes, scenRes, settingsRes] = await Promise.allSettled([
-      fetchJson("/api/health"),
-      fetchJson("/api/demo"),
-      fetchJson("/api/calibration"),
-      fetchJson("/api/scenarios"),
-      fetchJson("/api/settings"),
+      fetchJson("api/health"),
+      fetchJson("api/demo"),
+      fetchJson("api/calibration"),
+      fetchJson("api/scenarios"),
+      fetchJson("api/settings"),
     ]);
 
     if (healthRes.status === "fulfilled") {
@@ -2225,6 +2314,7 @@
     if (settingsRes.status === "fulfilled") {
       const cfg = settingsRes.value;
       if (cfg.timezone) state.timezone = cfg.timezone;
+      if (cfg.ha_pv_forecast_entity !== undefined) state.haPvForecastEntity = cfg.ha_pv_forecast_entity || "";
       if (cfg.model_id) els.modelSelect.value = cfg.model_id;
       if (cfg.tariff_profile) els.tariffProfileSelect.value = cfg.tariff_profile;
       if (cfg.tariff_per_kwh !== undefined) els.tariffInput.value = cfg.tariff_per_kwh;

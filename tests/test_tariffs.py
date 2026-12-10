@@ -10,7 +10,9 @@ from chronoscast.models import ForecastPoint
 from chronoscast.tariffs import (
     build_tariff_schedule,
     evaluate_tariff,
+    extract_ha_pv_forecast,
     extract_ha_tariff_rates,
+    find_solar_surplus_window,
 )
 
 
@@ -351,3 +353,112 @@ def test_extract_ha_tariff_rates_providers() -> None:
         },
     }
     assert extract_ha_tariff_rates(tibber, timestamps) == pytest.approx([0.21, 0.26, 0.29])
+
+
+def test_extract_ha_pv_forecast_solcast_roofcast_and_forecast_solar() -> None:
+    timestamps = [
+        "2026-07-15T10:00:00+00:00",
+        "2026-07-15T11:00:00+00:00",
+        "2026-07-15T12:00:00+00:00",
+    ]
+
+    # 1. Solcast detailedForecast
+    solcast = {
+        "state": "3.2",
+        "attributes": {
+            "detailedForecast": [
+                {
+                    "period_start": "2026-07-15T10:00:00+00:00",
+                    "pv_estimate": 2.4,
+                    "pv_estimate10": 1.8,
+                    "pv_estimate90": 3.0,
+                },
+                {
+                    "period_start": "2026-07-15T11:00:00+00:00",
+                    "pv_estimate": 3.6,
+                    "pv_estimate10": 2.9,
+                    "pv_estimate90": 4.2,
+                },
+                {
+                    "period_start": "2026-07-15T12:00:00+00:00",
+                    "pv_estimate": 4.0,
+                    "pv_estimate10": 3.2,
+                    "pv_estimate90": 4.6,
+                },
+            ]
+        },
+    }
+    sol_pts = extract_ha_pv_forecast(solcast, timestamps)
+    assert sol_pts is not None
+    assert len(sol_pts) == 3
+    assert [pt.p50 for pt in sol_pts] == pytest.approx([2.4, 3.6, 4.0])
+    assert [pt.p10 for pt in sol_pts] == pytest.approx([1.8, 2.9, 3.2])
+    assert [pt.p90 for pt in sol_pts] == pytest.approx([3.0, 4.2, 4.6])
+    for pt in sol_pts:
+        assert pt.p25 is not None and pt.p75 is not None
+        assert 0.0 <= pt.p10 <= pt.p25 <= pt.p50 <= pt.p75 <= pt.p90
+
+    # 2. RoofCast / HAFO attributes.forecast
+    roofcast = {
+        "state": "1.5",
+        "attributes": {
+            "forecast": [
+                {"time": "2026-07-15T10:00:00+00:00", "value": 1.5},
+                {"time": "2026-07-15T11:00:00+00:00", "value": 2.5},
+                {"time": "2026-07-15T12:00:00+00:00", "value": 3.1},
+            ]
+        },
+    }
+    roof_pts = extract_ha_pv_forecast(roofcast, timestamps)
+    assert roof_pts is not None
+    assert [pt.p50 for pt in roof_pts] == pytest.approx([1.5, 2.5, 3.1])
+
+    # 3. Forecast.Solar attributes.watts ({timestamp: watts} -> kW)
+    fsolar = {
+        "state": "2100",
+        "attributes": {
+            "watts": {
+                "2026-07-15T10:00:00+00:00": 2100,
+                "2026-07-15T11:00:00+00:00": 3300,
+                "2026-07-15T12:00:00+00:00": 3900,
+            }
+        },
+    }
+    fs_pts = extract_ha_pv_forecast(fsolar, timestamps)
+    assert fs_pts is not None
+    assert [pt.p50 for pt in fs_pts] == pytest.approx([2.1, 3.3, 3.9])
+
+
+def test_find_solar_surplus_window_and_evaluate_tariff_integration() -> None:
+    timestamps = _hourly_timestamps(8, start_hour=8)
+    load_pts = _uniform_points(timestamps, p50=1.2)
+    # No meaningful surplus (< 0.1 kW)
+    low_pv = _uniform_points(timestamps, p50=1.25)
+    assert find_solar_surplus_window(load_pts, low_pv, step_minutes=60) is None
+
+    # Strong midday surplus at indices 3, 4, 5 (11:00..13:59)
+    pv_vals = [0.5, 1.0, 1.5, 3.2, 4.2, 3.8, 1.6, 0.8]
+    pv_pts = [
+        ForecastPoint(time=ts, p10=v, p25=v, p50=v, p75=v, p90=v)
+        for ts, v in zip(timestamps, pv_vals)
+    ]
+    surplus = find_solar_surplus_window(load_pts, pv_pts, step_minutes=60, window_hours=3.0)
+    assert surplus is not None
+    assert surplus.start_time == timestamps[3]
+    assert surplus.duration_hours == pytest.approx(3.0)
+    assert surplus.starts_in_minutes == 180
+    # Surplus values at 3..5: [2.0, 3.0, 2.6] -> avg = 2.5333 kW, total = 7.6 kWh
+    assert surplus.avg_surplus_kw == pytest.approx((2.0 + 3.0 + 2.6) / 3.0, abs=1e-3)
+    assert surplus.total_surplus_kwh == pytest.approx(7.6, abs=1e-3)
+
+    slots = build_tariff_schedule(timestamps, profile="flat", base_rate=0.28)
+    summary = evaluate_tariff(
+        steered_load=load_pts,
+        baseline_load=load_pts,
+        pv_forecast=pv_pts,
+        slots=slots,
+        step_minutes=60,
+        standing_charge_per_day=0.45,
+    )
+    assert summary.solar_surplus_window is not None
+    assert summary.solar_surplus_window.start_time == timestamps[3]
