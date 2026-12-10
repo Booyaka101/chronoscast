@@ -1,0 +1,389 @@
+"""SQLite calibration store, 7-day shift baseline, and forecast accuracy scoring."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+from collections.abc import Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .models import CalibrationMetrics, CalibrationRunSummary, ForecastPoint, SeriesPoint
+
+
+def _parse_utc_naive(val: str | datetime | pd.Timestamp) -> pd.Timestamp:
+    ts = pd.Timestamp(val)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
+def historical_shift_baseline(
+    history: list[SeriesPoint],
+    forecast_times: list[str],
+    shift_days: int = 7,
+) -> list[float]:
+    """Copy historical values from `shift_days` earlier, falling back to 1-day shift or series mean."""
+    if not forecast_times:
+        return []
+    if not history:
+        return [0.0 for _ in forecast_times]
+
+    by_ts: dict[pd.Timestamp, float] = {}
+    by_hour: dict[int, list[float]] = {}
+    all_vals: list[float] = []
+    for pt in history:
+        ts = _parse_utc_naive(pt.time).round("min")
+        val = float(pt.value)
+        by_ts[ts] = val
+        by_hour.setdefault(ts.hour, []).append(val)
+        all_vals.append(val)
+
+    mean_val = float(np.mean(all_vals)) if all_vals else 0.0
+    hour_means = {hr: float(np.mean(vals)) for hr, vals in by_hour.items()}
+
+    out: list[float] = []
+    for raw_t in forecast_times:
+        target_ts = _parse_utc_naive(raw_t).round("min")
+        shifted = target_ts - pd.Timedelta(days=shift_days)
+        if shifted in by_ts:
+            out.append(by_ts[shifted])
+            continue
+        one_day = target_ts - pd.Timedelta(days=1)
+        if one_day in by_ts:
+            out.append(by_ts[one_day])
+            continue
+        out.append(hour_means.get(target_ts.hour, mean_val))
+    return out
+
+
+def compute_metrics(
+    predicted: list[ForecastPoint],
+    actuals: list[SeriesPoint],
+    history: list[SeriesPoint],
+    series_id: str,
+    horizon_hours: int,
+) -> CalibrationMetrics:
+    """Compute MAE, RMSE, bias, p10-p90 coverage, 7-day baseline MAE, and skill score."""
+    if not predicted or not actuals:
+        raise ValueError("predicted and actuals must both be non-empty")
+
+    actual_map = {_parse_utc_naive(pt.time).round("min"): float(pt.value) for pt in actuals}
+
+    matched_preds: list[ForecastPoint] = []
+    matched_actuals: list[float] = []
+    for fp in predicted:
+        key = _parse_utc_naive(fp.time).round("min")
+        if key in actual_map:
+            matched_preds.append(fp)
+            matched_actuals.append(actual_map[key])
+
+    if not matched_preds:
+        raise ValueError("No overlapping timestamps between predicted and actuals")
+
+    y_true = np.asarray(matched_actuals, dtype=float)
+    y_p10 = np.asarray([fp.p10 for fp in matched_preds], dtype=float)
+    y_p50 = np.asarray([fp.p50 for fp in matched_preds], dtype=float)
+    y_p90 = np.asarray([fp.p90 for fp in matched_preds], dtype=float)
+
+    errors = y_p50 - y_true
+    mae = float(np.mean(np.abs(errors)))
+    rmse = float(np.sqrt(np.mean(errors ** 2)))
+    bias = float(np.mean(errors))
+    coverage = float(np.mean((y_true >= y_p10) & (y_true <= y_p90)))
+
+    baseline_preds = np.asarray(
+        historical_shift_baseline(history, [fp.time for fp in matched_preds], shift_days=7),
+        dtype=float,
+    )
+    baseline_mae = float(np.mean(np.abs(baseline_preds - y_true)))
+    if baseline_mae > 1e-9:
+        skill_score = 1.0 - (mae / baseline_mae)
+    else:
+        skill_score = 0.0 if mae <= 1e-9 else -1.0
+
+    return CalibrationMetrics(
+        series_id=series_id,
+        horizon_hours=horizon_hours,
+        sample_count=len(matched_preds),
+        mae=round(mae, 4),
+        rmse=round(rmse, 4),
+        bias=round(bias, 4),
+        p10_p90_coverage=round(coverage, 4),
+        baseline_mae=round(baseline_mae, 4),
+        skill_score=round(skill_score, 4),
+    )
+
+
+class CalibrationStore:
+    """SQLite persistence for forecast runs and rolling backtest calibration metrics."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS forecast_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    horizon_hours INTEGER NOT NULL,
+                    step_minutes INTEGER NOT NULL DEFAULT 60,
+                    scenario_text TEXT NOT NULL DEFAULT '',
+                    forecast_json TEXT NOT NULL,
+                    history_json TEXT NOT NULL DEFAULT '[]'
+                );
+
+                CREATE TABLE IF NOT EXISTS calibration_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id INTEGER NOT NULL REFERENCES forecast_runs(id),
+                    created_at TEXT NOT NULL,
+                    series_id TEXT NOT NULL,
+                    horizon_hours INTEGER NOT NULL,
+                    sample_count INTEGER NOT NULL,
+                    mae REAL NOT NULL,
+                    rmse REAL NOT NULL,
+                    bias REAL NOT NULL,
+                    p10_p90_coverage REAL NOT NULL,
+                    baseline_mae REAL NOT NULL,
+                    skill_score REAL NOT NULL
+                );
+                """
+            )
+
+    def record_run(
+        self,
+        entity_id: str,
+        model_id: str,
+        horizon_hours: int,
+        forecast: list[ForecastPoint],
+        history: list[SeriesPoint] | None = None,
+        scenario_text: str = "",
+        step_minutes: int = 60,
+        created_at: str | None = None,
+    ) -> int:
+        """Persist a forecast run and return its database ID."""
+        stamp = created_at or datetime.now(timezone.utc).isoformat()
+        forecast_json = json.dumps([pt.model_dump(mode="json") for pt in forecast])
+        history_json = json.dumps([pt.model_dump(mode="json") for pt in (history or [])])
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO forecast_runs (
+                    created_at, entity_id, model_id, horizon_hours, step_minutes,
+                    scenario_text, forecast_json, history_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    stamp,
+                    entity_id,
+                    model_id,
+                    horizon_hours,
+                    step_minutes,
+                    scenario_text,
+                    forecast_json,
+                    history_json,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def score_against_actuals(
+        self,
+        run_id: int,
+        actuals: list[SeriesPoint],
+        history: list[SeriesPoint] | None = None,
+        series_id: str | None = None,
+    ) -> CalibrationMetrics:
+        """Score a stored forecast run against observed actuals and persist the metrics."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT entity_id, horizon_hours, forecast_json, history_json FROM forecast_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Forecast run {run_id} not found")
+
+        forecast = [ForecastPoint.model_validate(item) for item in json.loads(row["forecast_json"])]
+        stored_history = (
+            history
+            if history is not None
+            else [SeriesPoint.model_validate(item) for item in json.loads(row["history_json"])]
+        )
+        metrics = compute_metrics(
+            predicted=forecast,
+            actuals=actuals,
+            history=stored_history,
+            series_id=series_id or str(row["entity_id"]),
+            horizon_hours=int(row["horizon_hours"]),
+        )
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO calibration_metrics (
+                    run_id, created_at, series_id, horizon_hours, sample_count,
+                    mae, rmse, bias, p10_p90_coverage, baseline_mae, skill_score
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    stamp,
+                    metrics.series_id,
+                    metrics.horizon_hours,
+                    metrics.sample_count,
+                    metrics.mae,
+                    metrics.rmse,
+                    metrics.bias,
+                    metrics.p10_p90_coverage,
+                    metrics.baseline_mae,
+                    metrics.skill_score,
+                ),
+            )
+        return metrics
+
+    def get_summary(self, limit: int = 20) -> list[CalibrationRunSummary]:
+        """Return recent forecast runs joined with their latest calibration metrics."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    r.id,
+                    r.created_at,
+                    r.entity_id,
+                    r.model_id,
+                    r.horizon_hours,
+                    r.scenario_text,
+                    m.mae,
+                    m.rmse,
+                    m.p10_p90_coverage,
+                    m.skill_score
+                FROM forecast_runs r
+                LEFT JOIN calibration_metrics m
+                    ON m.id = (
+                        SELECT m2.id
+                        FROM calibration_metrics m2
+                        WHERE m2.run_id = r.id
+                        ORDER BY m2.id DESC
+                        LIMIT 1
+                    )
+                ORDER BY r.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        return [
+            CalibrationRunSummary(
+                id=int(row["id"]),
+                created_at=str(row["created_at"]),
+                entity_id=str(row["entity_id"]),
+                model_id=str(row["model_id"]),
+                horizon_hours=int(row["horizon_hours"]),
+                scenario_text=str(row["scenario_text"]),
+                mae=float(row["mae"]) if row["mae"] is not None else None,
+                rmse=float(row["rmse"]) if row["rmse"] is not None else None,
+                p10_p90_coverage=float(row["p10_p90_coverage"]) if row["p10_p90_coverage"] is not None else None,
+                skill_score=float(row["skill_score"]) if row["skill_score"] is not None else None,
+            )
+            for row in rows
+        ]
+
+    def seed_demo_calibration(self, history_df: pd.DataFrame) -> list[CalibrationRunSummary]:
+        """Seed rolling backtest runs from history_df if the calibration store is empty."""
+        existing = self.get_summary(limit=1)
+        if existing:
+            return self.get_summary()
+        if history_df is None or history_df.empty:
+            return []
+
+        df = history_df.copy()
+        val_col = "value" if "value" in df.columns else "load_kw"
+        if val_col not in df.columns or "timestamp" not in df.columns:
+            return []
+
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").dt.tz_convert("UTC").dt.tz_localize(None)
+        df = df.dropna(subset=["timestamp", val_col]).sort_values("timestamp").reset_index(drop=True)
+        if len(df) < 48:
+            return []
+
+        window_hours = 24
+        offsets = [len(df) - 72, len(df) - 48, len(df) - 24]
+        valid_cutoffs = [idx for idx in offsets if idx >= 24] or [len(df) - 24]
+
+        for idx in valid_cutoffs:
+            hist_slice = df.iloc[:idx]
+            act_slice = df.iloc[idx : idx + window_hours]
+            if act_slice.empty:
+                continue
+
+            history_pts = [
+                SeriesPoint(
+                    time=pd.Timestamp(r["timestamp"]).tz_localize(timezone.utc).to_pydatetime(),
+                    value=float(r[val_col]),
+                )
+                for _, r in hist_slice.iterrows()
+            ]
+            actual_pts = [
+                SeriesPoint(
+                    time=pd.Timestamp(r["timestamp"]).tz_localize(timezone.utc).to_pydatetime(),
+                    value=float(r[val_col]),
+                )
+                for _, r in act_slice.iterrows()
+            ]
+
+            # Build deterministic smoothed diurnal profile forecast from prior context
+            hist_series = hist_slice.set_index("timestamp")[val_col]
+            hourly_profile = hist_series.groupby(hist_series.index.hour).mean()
+            hourly_std = hist_series.groupby(hist_series.index.hour).std().fillna(0.15).clip(lower=0.12)
+
+            predicted_pts: list[ForecastPoint] = []
+            for pt in actual_pts:
+                ts = _parse_utc_naive(pt.time)
+                p50 = float(hourly_profile.get(ts.hour, hist_series.mean()))
+                spread = 1.28155 * float(hourly_std.get(ts.hour, 0.18))
+                p10 = max(0.0, p50 - spread)
+                p90 = max(p50, p50 + spread)
+                predicted_pts.append(
+                    ForecastPoint(
+                        time=ts.tz_localize(timezone.utc).isoformat(),
+                        p10=round(p10, 4),
+                        p50=round(p50, 4),
+                        p90=round(p90, 4),
+                    )
+                )
+
+            run_id = self.record_run(
+                entity_id="sensor.home_power",
+                model_id="demo-backtest",
+                horizon_hours=len(actual_pts),
+                forecast=predicted_pts,
+                history=history_pts,
+                scenario_text="",
+                created_at=predicted_pts[0].time,
+            )
+            self.score_against_actuals(run_id, actuals=actual_pts, history=history_pts, series_id="sensor.home_power")
+
+        return self.get_summary()

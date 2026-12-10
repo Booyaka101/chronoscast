@@ -1,0 +1,21 @@
+services:
+  chronoscast:
+    build: .
+    container_name: chronoscast
+    ports:
+      - "8790:8790"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - CHRONOSCAST_DATA_DIR=/app/data
+      - HF_HOME=/app/data/hf
+      - CHRONOSCAST_MODEL_ID=amazon/chronos-3-base
+      - CHRONOSCAST_DEVICE=cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
