@@ -10,10 +10,11 @@ import pytest
 
 from chronoscast.calibration import (
     CalibrationStore,
+    apply_conformal_bands,
     compute_metrics,
     historical_shift_baseline,
 )
-from chronoscast.models import ForecastPoint, SeriesPoint
+from chronoscast.models import ForecastPoint, SavedScenarioCreate, SeriesPoint
 
 
 def _build_history_and_future() -> tuple[list[SeriesPoint], list[SeriesPoint], list[ForecastPoint]]:
@@ -125,3 +126,61 @@ def test_calibration_store_sqlite_persistence_and_demo_seed(
     seeded = seed_store.seed_demo_calibration(hist_renamed)
     assert len(seeded) >= 1
     assert all(r.mae is not None and r.p10_p90_coverage is not None for r in seeded)
+
+
+def test_saved_scenarios_conformal_bands_and_hourly_profile(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "scenarios_conformal.db")
+
+    # 4 starter scenarios seeded automatically
+    starters = store.list_scenarios()
+    assert len(starters) == 4
+    assert any(s.pinned for s in starters)
+
+    created = store.create_scenario(
+        SavedScenarioCreate(
+            name="Solar Heat Pump",
+            scenario_text="Heat pump boost midday for 3h",
+            category="heating",
+            pinned=True,
+        )
+    )
+    assert created.id >= 1
+    assert len(store.list_scenarios()) == 5
+    assert store.delete_scenario(created.id) is True
+    assert store.delete_scenario(created.id) is False
+    assert len(store.list_scenarios()) == 4
+
+    history, actuals, predicted = _build_history_and_future()
+    run_id = store.record_run(
+        entity_id="sensor.home_power",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=4,
+        forecast=predicted,
+        history=history,
+    )
+    store.score_against_actuals(run_id, actuals=actuals)
+
+    margin = store.compute_conformal_margin("sensor.home_power")
+    assert margin >= 0.0
+
+    band_pts = [
+        ForecastPoint(
+            time=pt.time,
+            p10=pt.p10,
+            p25=round((pt.p10 + pt.p50) / 2.0, 4),
+            p50=pt.p50,
+            p75=round((pt.p50 + pt.p90) / 2.0, 4),
+            p90=pt.p90,
+        )
+        for pt in predicted
+    ]
+    widened = apply_conformal_bands(band_pts, margin=0.25)
+    for orig, w in zip(band_pts, widened):
+        assert 0.0 <= w.p10 <= (w.p25 or w.p50) <= w.p50 <= (w.p75 or w.p50) <= w.p90
+        assert w.p10 == pytest.approx(max(0.0, orig.p10 - 0.25))
+        assert w.p90 == pytest.approx(orig.p90 + 0.25)
+
+    profile = store.hourly_error_profile("sensor.home_power")
+    assert len(profile) == 24
+    assert [row["hour"] for row in profile] == list(range(24))
+    assert sum(row["sample_count"] for row in profile) == 4

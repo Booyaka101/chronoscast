@@ -1,0 +1,204 @@
+"""Tests for ChronosCast tariff schedules, plunge pricing, and net-metering math."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from chronoscast.models import ForecastPoint
+from chronoscast.tariffs import build_tariff_schedule, evaluate_tariff
+
+
+def _hourly_timestamps(hours: int = 24, start_hour: int = 0) -> list[str]:
+    base = datetime(2026, 3, 10, start_hour, 0, 0, tzinfo=timezone.utc)
+    return [(base + timedelta(hours=i)).isoformat() for i in range(hours)]
+
+
+def _uniform_points(timestamps: list[str], p50: float) -> list[ForecastPoint]:
+    return [
+        ForecastPoint(
+            time=ts,
+            p10=max(0.0, p50 - 0.2),
+            p25=max(0.0, p50 - 0.1),
+            p50=p50,
+            p75=p50 + 0.1,
+            p90=p50 + 0.2,
+        )
+        for ts in timestamps
+    ]
+
+
+def test_build_tariff_schedule_flat_and_tou() -> None:
+    timestamps = _hourly_timestamps(24)
+
+    flat_slots = build_tariff_schedule(
+        timestamps, profile="flat", base_rate=0.30, export_rate=0.09
+    )
+    assert len(flat_slots) == 24
+    assert all(s.import_rate == pytest.approx(0.30) for s in flat_slots)
+    assert all(s.export_rate == pytest.approx(0.09) for s in flat_slots)
+    assert all(s.tier == "standard" for s in flat_slots)
+
+    tou_slots = build_tariff_schedule(
+        timestamps, profile="tou_peak_offpeak", base_rate=0.28, export_rate=0.08
+    )
+    assert len(tou_slots) == 24
+    # 00:00..06:59 is 0.5x base (cheap)
+    for h in range(0, 7):
+        assert tou_slots[h].import_rate == pytest.approx(0.14)
+        assert tou_slots[h].tier == "cheap"
+    # 07:00..15:59 is 1.0x base (standard)
+    for h in range(7, 16):
+        assert tou_slots[h].import_rate == pytest.approx(0.28)
+        assert tou_slots[h].tier == "standard"
+    # 16:00..20:59 is 1.5x base (peak)
+    for h in range(16, 21):
+        assert tou_slots[h].import_rate == pytest.approx(0.42)
+        assert tou_slots[h].tier == "peak"
+    # 21:00..23:59 is standard
+    for h in range(21, 24):
+        assert tou_slots[h].import_rate == pytest.approx(0.28)
+        assert tou_slots[h].tier == "standard"
+
+
+def test_build_tariff_schedule_dynamic_spot_and_plunge() -> None:
+    timestamps = _hourly_timestamps(24)
+    slots = build_tariff_schedule(
+        timestamps, profile="dynamic_spot", base_rate=0.30, export_rate=0.08
+    )
+    assert len(slots) == 24
+
+    # Midday 12:00 and 13:00 dip negative/plunge
+    plunge_hours = [i for i, s in enumerate(slots) if s.tier == "plunge"]
+    assert 12 in plunge_hours
+    assert 13 in plunge_hours
+    assert all(slots[h].import_rate <= 0.0 for h in plunge_hours)
+
+    # Evening 17:00..20:00 is peak
+    for h in range(17, 21):
+        assert slots[h].tier == "peak"
+        assert slots[h].import_rate > 0.30 * 1.25
+
+
+def test_build_tariff_schedule_custom_and_plunge_detection() -> None:
+    timestamps = _hourly_timestamps(6)
+    slots = build_tariff_schedule(
+        timestamps,
+        profile="custom",
+        base_rate=0.28,
+        export_rate=0.10,
+        custom_rates=[0.28, 0.12, -0.04, 0.0, 0.45, 0.25],
+    )
+    assert [s.tier for s in slots] == [
+        "standard",
+        "cheap",
+        "plunge",
+        "plunge",
+        "peak",
+        "standard",
+    ]
+    assert [s.import_rate for s in slots] == pytest.approx(
+        [0.28, 0.12, -0.04, 0.0, 0.45, 0.25]
+    )
+
+
+def test_evaluate_tariff_net_import_export_standing_and_windows() -> None:
+    timestamps = _hourly_timestamps(24)
+    slots = build_tariff_schedule(
+        timestamps, profile="tou_peak_offpeak", base_rate=0.30, export_rate=0.10
+    )
+
+    # Hour 0..11: load=2.0, pv=0.5 -> net_import=1.5 kWh/h
+    # Hour 12..14: load=1.0, pv=3.0 -> net_export=2.0 kWh/h (0 import, 2*0.10 = 0.20 credit/h)
+    # Hour 15..23: load=2.0, pv=0.0 -> net_import=2.0 kWh/h
+    steered: list[ForecastPoint] = []
+    baseline: list[ForecastPoint] = []
+    pv: list[ForecastPoint] = []
+    for h, ts in enumerate(timestamps):
+        if 12 <= h <= 14:
+            load_val, pv_val = 1.0, 3.0
+        else:
+            load_val, pv_val = 2.0, 0.5 if h < 12 else 0.0
+        steered.append(ForecastPoint(time=ts, p10=load_val, p25=load_val, p50=load_val, p75=load_val, p90=load_val))
+        baseline.append(ForecastPoint(time=ts, p10=1.5, p25=1.5, p50=1.5, p75=1.5, p90=1.5))
+        pv.append(ForecastPoint(time=ts, p10=pv_val, p25=pv_val, p50=pv_val, p75=pv_val, p90=pv_val))
+
+    summary = evaluate_tariff(
+        steered_load=steered,
+        baseline_load=baseline,
+        pv_forecast=pv,
+        slots=slots,
+        step_minutes=60,
+        standing_charge_per_day=0.50,
+        currency="USD",
+        flat_rate=0.30,
+    )
+
+    # Manual check:
+    # h=0..6 (7h): 1.5 kWh * 0.15 = 1.575
+    # h=7..11 (5h): 1.5 kWh * 0.30 = 2.25
+    # h=12..14 (3h): 0 import, export = 2.0 kWh * 0.10 * 3 = 0.60
+    # h=15 (1h): 2.0 kWh * 0.30 = 0.60
+    # h=16..20 (5h): 2.0 kWh * 0.45 = 4.50
+    # h=21..23 (3h): 2.0 kWh * 0.30 = 1.80
+    # total import = 1.575 + 2.25 + 0.60 + 4.50 + 1.80 = 10.725
+    # total export credit = 0.60
+    # standing = 0.50 (24h = 1 day)
+    # net_cost_p50 = 10.725 - 0.60 + 0.50 = 10.625
+    # flat_import = (7*1.5 + 5*1.5 + 1*2.0 + 5*2.0 + 3*2.0) * 0.30 = 36.0 * 0.30 = 10.80
+    # flat_comparison_cost = 10.80 - 0.60 + 0.50 = 10.70
+    # savings_vs_flat = 10.70 - 10.625 = 0.075
+    assert summary.profile == "tou_peak_offpeak"
+    assert summary.plunge_pricing is False
+    assert summary.current_rate == pytest.approx(0.15)
+    assert summary.current_tier == "cheap"
+    assert summary.standing_charge_total == pytest.approx(0.50)
+    assert summary.export_credit_p50 == pytest.approx(0.60)
+    assert summary.net_cost_p50 == pytest.approx(10.625)
+    assert summary.flat_comparison_cost == pytest.approx(10.70)
+    assert summary.savings_vs_flat == pytest.approx(0.075)
+
+    # Best 3h charge window starts at 00:00 (hours 0, 1, 2 at 0.15/kWh)
+    assert summary.next_cheap_window is not None
+    assert summary.next_cheap_window.duration_hours == pytest.approx(3.0)
+    assert summary.next_cheap_window.avg_rate == pytest.approx(0.15)
+    assert summary.next_cheap_window.starts_in_minutes == 0
+    assert summary.next_cheap_window.estimated_cost == pytest.approx(3 * 1.5 * 0.15)
+
+    # Next peak window starts at 16:00 (hours 16..20, 5 hours)
+    assert summary.next_peak_window is not None
+    assert summary.next_peak_window.starts_in_minutes == 16 * 60
+    assert summary.next_peak_window.duration_hours == pytest.approx(5.0)
+    assert summary.next_peak_window.avg_rate == pytest.approx(0.45)
+
+
+def test_evaluate_tariff_dynamic_spot_plunge_and_15m_steps() -> None:
+    base = datetime(2026, 3, 10, 10, 0, 0, tzinfo=timezone.utc)
+    timestamps = [(base + timedelta(minutes=15 * i)).isoformat() for i in range(24)]  # 6h (10:00..15:45)
+    slots = build_tariff_schedule(
+        timestamps, profile="dynamic_spot", base_rate=0.28, export_rate=0.06
+    )
+    steered = _uniform_points(timestamps, p50=2.0)
+    baseline = _uniform_points(timestamps, p50=2.0)
+    pv = _uniform_points(timestamps, p50=0.0)
+
+    summary = evaluate_tariff(
+        steered_load=steered,
+        baseline_load=baseline,
+        pv_forecast=pv,
+        slots=slots,
+        step_minutes=15,
+        standing_charge_per_day=0.40,
+        flat_rate=0.28,
+    )
+
+    assert summary.profile == "dynamic_spot"
+    assert summary.plunge_pricing is True
+    assert summary.standing_charge_total == pytest.approx(0.10)  # 6h = 0.25 day * 0.40
+    assert summary.next_cheap_window is not None
+    assert summary.next_cheap_window.duration_hours == pytest.approx(3.0)
+    # Best 3h window covers the midday plunge (starts at 11:30..12:00 area, avg_rate much lower than 0.28)
+    assert summary.next_cheap_window.avg_rate < 0.05
+    # No evening peak in 10:00..15:45 window
+    assert summary.next_peak_window is None

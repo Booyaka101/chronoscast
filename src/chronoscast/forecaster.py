@@ -143,7 +143,9 @@ def _pred_df_to_points(
     include_quantiles: bool,
 ) -> list[ForecastPoint]:
     q10_col = _find_quantile_column(pred_df.columns, 0.1)
+    q25_col = _find_quantile_column(pred_df.columns, 0.25)
     q50_col = _find_quantile_column(pred_df.columns, 0.5)
+    q75_col = _find_quantile_column(pred_df.columns, 0.75)
     q90_col = _find_quantile_column(pred_df.columns, 0.9)
 
     q_cols = [(str(q), _find_quantile_column(pred_df.columns, q)) for q in quantile_levels] if include_quantiles else []
@@ -151,8 +153,10 @@ def _pred_df_to_points(
     points: list[ForecastPoint] = []
     for _, row in pred_df.iterrows():
         p10 = max(0.0, float(row[q10_col]))
-        p50 = max(p10, float(row[q50_col]))
-        p90 = max(p50, float(row[q90_col]))
+        p25 = max(p10, float(row[q25_col]))
+        p50 = max(p25, float(row[q50_col]))
+        p75 = max(p50, float(row[q75_col]))
+        p90 = max(p75, float(row[q90_col]))
         extra_q: dict[str, float] | None = None
         if include_quantiles:
             extra_q = {q_label: max(0.0, float(row[col_name])) for q_label, col_name in q_cols}
@@ -160,12 +164,71 @@ def _pred_df_to_points(
             ForecastPoint(
                 time=_format_utc_iso(row["timestamp"]),
                 p10=round(p10, 4),
+                p25=round(p25, 4),
                 p50=round(p50, 4),
+                p75=round(p75, 4),
                 p90=round(p90, 4),
                 quantiles=extra_q,
             )
         )
     return points
+
+
+def _scale_forecast_points(points: list[ForecastPoint], factor: float) -> list[ForecastPoint]:
+    """Scale forecast quantile curves by a positive factor while preserving quantile monotonicity."""
+    if not points or abs(factor - 1.0) <= 1e-9:
+        return points
+    scaled: list[ForecastPoint] = []
+    for pt in points:
+        p10 = round(max(0.0, pt.p10 * factor), 4)
+        p25 = round(max(p10, (pt.p25 if pt.p25 is not None else pt.p50) * factor), 4)
+        p50 = round(max(p25, pt.p50 * factor), 4)
+        p75 = round(max(p50, (pt.p75 if pt.p75 is not None else pt.p50) * factor), 4)
+        p90 = round(max(p75, pt.p90 * factor), 4)
+        q_scaled = (
+            {k: round(max(0.0, v * factor), 4) for k, v in pt.quantiles.items()}
+            if pt.quantiles is not None
+            else None
+        )
+        scaled.append(
+            ForecastPoint(
+                time=pt.time,
+                p10=p10,
+                p25=p25,
+                p50=p50,
+                p75=p75,
+                p90=p90,
+                quantiles=q_scaled,
+            )
+        )
+    return scaled
+
+
+def _apply_conformal_margin(points: list[ForecastPoint], margin: float) -> list[ForecastPoint]:
+    """Expand p10/p90 symmetrically by conformal margin (clipped >= 0) preserving monotonicity."""
+    if not points or margin <= 0.0:
+        return points
+    adjusted: list[ForecastPoint] = []
+    for pt in points:
+        p10 = round(max(0.0, pt.p10 - margin), 4)
+        raw_p25 = pt.p25 if pt.p25 is not None else pt.p50
+        p25 = round(max(p10, raw_p25), 4)
+        p50 = round(max(p25, pt.p50), 4)
+        raw_p75 = pt.p75 if pt.p75 is not None else p50
+        p75 = round(max(p50, raw_p75), 4)
+        p90 = round(max(p75, pt.p90 + margin), 4)
+        adjusted.append(
+            ForecastPoint(
+                time=pt.time,
+                p10=p10,
+                p25=p25,
+                p50=p50,
+                p75=p75,
+                p90=p90,
+                quantiles=pt.quantiles,
+            )
+        )
+    return adjusted
 
 
 class ChronosForecaster:
@@ -372,17 +435,27 @@ class ChronosForecaster:
         include_quantiles: bool = False,
         tariff_per_kwh: float = 0.28,
         pv_history_df: pd.DataFrame | None = None,
+        pv_dampening: float = 1.0,
+        conformal_margin: float = 0.0,
     ) -> dict[str, Any]:
         """Run baseline, text-steered, optional PV, and aggregate energy forecasts."""
         t0 = time.perf_counter()
+        clamped_pv_dampening = max(0.1, min(1.5, float(pv_dampening)))
+        applied_margin = max(0.0, float(conformal_margin))
         freq = "1h" if step_minutes == 60 else f"{step_minutes}min"
         df, future_df, _ = _align_series_and_weather(
             history_df, weather_df, prediction_length=prediction_length, step_minutes=step_minutes, item_id="home_load"
         )
 
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.reset_peak_memory_stats()
+            except Exception:
+                pass
+
         def _run_baseline(pipeline: Chronos3Pipeline) -> tuple[pd.DataFrame, list[float]]:
-            q_levels = list(pipeline.quantiles) if include_quantiles else [0.1, 0.5, 0.9]
-            for req in (0.1, 0.5, 0.9):
+            q_levels = list(pipeline.quantiles) if include_quantiles else [0.1, 0.25, 0.5, 0.75, 0.9]
+            for req in (0.1, 0.25, 0.5, 0.75, 0.9):
                 if not any(abs(q - req) < 1e-6 for q in q_levels):
                     q_levels.append(req)
             q_levels = sorted(set(q_levels))
@@ -438,6 +511,10 @@ class ChronosForecaster:
             )
             steered_points = _pred_df_to_points(steered_pred_df, q_levels, include_quantiles=include_quantiles)
 
+        if applied_margin > 0.0:
+            baseline_points = _apply_conformal_margin(baseline_points, applied_margin)
+            steered_points = _apply_conformal_margin(steered_points, applied_margin)
+
         pv_points: list[ForecastPoint] = []
         if pv_history_df is not None and not pv_history_df.empty:
             pv_df, pv_future_df, _ = _align_series_and_weather(
@@ -456,6 +533,7 @@ class ChronosForecaster:
                 freq=freq,
             )
             pv_points = _pred_df_to_points(pv_pred_df, q_levels, include_quantiles=include_quantiles)
+            pv_points = _scale_forecast_points(pv_points, clamped_pv_dampening)
 
         aggregates = self._compute_aggregates(
             pipeline=pipeline,
@@ -477,10 +555,21 @@ class ChronosForecaster:
             for _, row in df.iterrows()
         ]
 
+        vram_mb: float | None = None
+        if active_device.startswith("cuda") and torch.cuda.is_available():
+            try:
+                peak_bytes = max(torch.cuda.max_memory_allocated(), torch.cuda.memory_allocated())
+                vram_mb = round(peak_bytes / (1024.0 * 1024.0), 1)
+            except Exception:
+                vram_mb = None
+
         elapsed = round(time.perf_counter() - t0, 4)
         return {
             "model_id": active_model,
             "device": active_device,
+            "vram_mb": vram_mb,
+            "pv_dampening": round(clamped_pv_dampening, 4),
+            "conformal_applied": applied_margin > 0.0,
             "inference_seconds": elapsed,
             "step_minutes": step_minutes,
             "horizon_hours": int(round(prediction_length * step_minutes / 60.0)),

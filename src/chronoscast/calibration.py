@@ -4,15 +4,51 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sqlite3
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from .models import CalibrationMetrics, CalibrationRunSummary, ForecastPoint, SeriesPoint
+from .models import (
+    CalibrationMetrics,
+    CalibrationRunSummary,
+    ForecastPoint,
+    SavedScenario,
+    SavedScenarioCreate,
+    SeriesPoint,
+)
+
+_STARTER_SCENARIOS: tuple[tuple[str, str, str, bool], ...] = (
+    (
+        "Weekend Guests + EV",
+        "Hosting 6 guests Sat-Sun + EV charging Saturday night",
+        "household",
+        True,
+    ),
+    (
+        "7kW Overnight EV",
+        "7kW EV charging tonight from 23:00 for 6h",
+        "ev",
+        True,
+    ),
+    (
+        "Heatwave AC Surge",
+        "Heatwave tomorrow afternoon with heavy AC cooling",
+        "weather",
+        False,
+    ),
+    (
+        "Away Eco Mode",
+        "Away on holiday for 48 hours, standby loads only",
+        "efficiency",
+        False,
+    ),
+)
 
 
 def _parse_utc_naive(val: str | datetime | pd.Timestamp) -> pd.Timestamp:
@@ -119,6 +155,35 @@ def compute_metrics(
     )
 
 
+def apply_conformal_bands(points: list[ForecastPoint], margin: float) -> list[ForecastPoint]:
+    """Expand p10/p90 symmetrically by `margin` while preserving quantile monotonicity."""
+    adj = max(0.0, float(margin))
+    if adj <= 0.0:
+        return [pt.model_copy(deep=True) for pt in points]
+
+    adjusted: list[ForecastPoint] = []
+    for pt in points:
+        new_p10 = max(0.0, round(pt.p10 - adj, 4))
+        new_p90 = max(pt.p50, round(pt.p90 + adj, 4))
+        new_p25 = pt.p25
+        new_p75 = pt.p75
+        if new_p25 is not None:
+            new_p25 = min(max(new_p25, new_p10), pt.p50)
+        if new_p75 is not None:
+            new_p75 = max(min(new_p75, new_p90), pt.p50)
+        adjusted.append(
+            pt.model_copy(
+                update={
+                    "p10": new_p10,
+                    "p25": new_p25,
+                    "p75": new_p75,
+                    "p90": new_p90,
+                }
+            )
+        )
+    return adjusted
+
+
 class CalibrationStore:
     """SQLite persistence for forecast runs and rolling backtest calibration metrics."""
 
@@ -167,8 +232,38 @@ class CalibrationStore:
                     baseline_mae REAL NOT NULL,
                     skill_score REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS saved_scenarios (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    scenario_text TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'custom',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(forecast_runs)").fetchall()
+            }
+            if "actuals_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE forecast_runs ADD COLUMN actuals_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            existing_count = conn.execute("SELECT COUNT(*) FROM saved_scenarios").fetchone()[0]
+            if int(existing_count) == 0:
+                stamp = datetime.now(timezone.utc).isoformat()
+                conn.executemany(
+                    """
+                    INSERT INTO saved_scenarios (name, scenario_text, category, pinned, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (name, text, category, 1 if pinned else 0, stamp)
+                        for name, text, category, pinned in _STARTER_SCENARIOS
+                    ],
+                )
 
     def record_run(
         self,
@@ -239,7 +334,12 @@ class CalibrationStore:
         )
 
         stamp = datetime.now(timezone.utc).isoformat()
+        actuals_json = json.dumps([pt.model_dump(mode="json") for pt in actuals])
         with self._connect() as conn:
+            conn.execute(
+                "UPDATE forecast_runs SET actuals_json = ? WHERE id = ?",
+                (actuals_json, run_id),
+            )
             conn.execute(
                 """
                 INSERT INTO calibration_metrics (
@@ -387,3 +487,148 @@ class CalibrationStore:
             self.score_against_actuals(run_id, actuals=actual_pts, history=history_pts, series_id="sensor.home_power")
 
         return self.get_summary()
+
+    def _matched_pairs(self, entity_id: str) -> list[tuple[ForecastPoint, float, pd.Timestamp]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT forecast_json, history_json, actuals_json FROM forecast_runs WHERE entity_id = ? ORDER BY id ASC",
+                (entity_id,),
+            ).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    "SELECT forecast_json, history_json, actuals_json FROM forecast_runs ORDER BY id ASC"
+                ).fetchall()
+
+        actual_map: dict[pd.Timestamp, float] = {}
+        forecasts: list[ForecastPoint] = []
+        for row in rows:
+            for item in json.loads(row["history_json"] or "[]"):
+                pt = SeriesPoint.model_validate(item)
+                actual_map[_parse_utc_naive(pt.time).round("min")] = float(pt.value)
+            for item in json.loads(row["actuals_json"] or "[]"):
+                pt = SeriesPoint.model_validate(item)
+                actual_map[_parse_utc_naive(pt.time).round("min")] = float(pt.value)
+            for item in json.loads(row["forecast_json"] or "[]"):
+                forecasts.append(ForecastPoint.model_validate(item))
+
+        pairs: list[tuple[ForecastPoint, float, pd.Timestamp]] = []
+        for fp in forecasts:
+            ts = _parse_utc_naive(fp.time).round("min")
+            if ts in actual_map:
+                pairs.append((fp, actual_map[ts], ts))
+        return pairs
+
+    def compute_conformal_margin(self, entity_id: str, alpha: float = 0.2) -> float:
+        """Compute finite-sample split-conformal margin for [p10, p90] intervals."""
+        pairs = self._matched_pairs(entity_id)
+        if pairs:
+            nonconf = np.asarray(
+                [max(fp.p10 - actual, actual - fp.p90, 0.0) for fp, actual, _ in pairs],
+                dtype=float,
+            )
+            n = len(nonconf)
+            q = min(1.0, math.ceil((n + 1) * (1.0 - alpha)) / n)
+            margin = float(np.quantile(nonconf, q))
+            return round(max(0.0, margin), 4)
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT AVG(mae) AS mean_mae FROM calibration_metrics WHERE series_id = ?",
+                (entity_id,),
+            ).fetchone()
+        if row is not None and row["mean_mae"] is not None:
+            return round(max(0.0, 0.25 * float(row["mean_mae"])), 4)
+        return 0.0
+
+    def hourly_error_profile(self, entity_id: str) -> list[dict[str, Any]]:
+        """Return 24-hour MAE and bias breakdown across stored scored runs."""
+        pairs = self._matched_pairs(entity_id)
+        errors_by_hour: dict[int, list[float]] = {h: [] for h in range(24)}
+        for fp, actual, ts in pairs:
+            errors_by_hour[int(ts.hour)].append(float(fp.p50) - float(actual))
+
+        profile: list[dict[str, Any]] = []
+        for hour in range(24):
+            errs = errors_by_hour[hour]
+            if errs:
+                arr = np.asarray(errs, dtype=float)
+                mae = round(float(np.mean(np.abs(arr))), 4)
+                bias = round(float(np.mean(arr)), 4)
+            else:
+                mae = 0.0
+                bias = 0.0
+            profile.append(
+                {
+                    "hour": hour,
+                    "mae": mae,
+                    "bias": bias,
+                    "sample_count": len(errs),
+                }
+            )
+        return profile
+
+    def list_scenarios(self) -> list[SavedScenario]:
+        """List saved scenarios ordered by pinned status and recency."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, scenario_text, category, pinned, created_at
+                FROM saved_scenarios
+                ORDER BY pinned DESC, id ASC
+                """
+            ).fetchall()
+        return [
+            SavedScenario(
+                id=int(row["id"]),
+                name=str(row["name"]),
+                scenario_text=str(row["scenario_text"]),
+                category=str(row["category"]),
+                pinned=bool(row["pinned"]),
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def create_scenario(
+        self,
+        scenario: SavedScenarioCreate | str,
+        scenario_text: str | None = None,
+        category: str = "custom",
+        pinned: bool = False,
+    ) -> SavedScenario:
+        """Persist a new saved scenario and return the stored record."""
+        if isinstance(scenario, SavedScenarioCreate):
+            name = scenario.name.strip()
+            text = scenario.scenario_text.strip()
+            cat = scenario.category.strip() or "custom"
+            is_pinned = bool(scenario.pinned)
+        else:
+            name = str(scenario).strip()
+            text = (scenario_text if scenario_text is not None else name).strip()
+            cat = category.strip() or "custom"
+            is_pinned = bool(pinned)
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO saved_scenarios (name, scenario_text, category, pinned, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (name, text, cat, 1 if is_pinned else 0, stamp),
+            )
+            new_id = int(cur.lastrowid)
+        return SavedScenario(
+            id=new_id,
+            name=name,
+            scenario_text=text,
+            category=cat,
+            pinned=is_pinned,
+            created_at=stamp,
+        )
+
+    def delete_scenario(self, scenario_id: int) -> bool:
+        """Delete a saved scenario by ID; returns True if a row was removed."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM saved_scenarios WHERE id = ?", (scenario_id,))
+            return cur.rowcount > 0

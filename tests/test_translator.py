@@ -240,3 +240,65 @@ def test_mocked_ollama_success_and_http_error_fallback(
     assert texts_fb is not None
     assert len(records_fb) == 1
     assert "negative" in records_fb[0].sentence
+
+
+def test_multi_clause_guests_and_ev_charging_emits_two_valid_statements(
+    synthetic_history_df: pd.DataFrame,
+) -> None:
+    translator = LocalTextTranslator()
+    scenario = "Hosting 6 guests Sat-Sun + EV charging Saturday night"
+    texts, records = translator.translate_household(
+        df=synthetic_history_df,
+        future_df=None,
+        scenario_text=scenario,
+        calendar_events=[],
+        prediction_length=48,
+        item_id="home_load",
+        target="target",
+        freq="1h",
+    )
+    assert isinstance(texts, ForecastTexts)
+    assert len(records) == 2
+
+    labels = [rec.label for rec in records]
+    assert any("Guests" in lbl for lbl in labels)
+    assert any("EV Charging" in lbl for lbl in labels)
+    assert all(rec.explanation for rec in records)
+    assert len({rec.sentence for rec in records}) == 2
+    assert all(rec.episodes for rec in records)
+
+    cutoff = pd.Timestamp(synthetic_history_df["timestamp"].iloc[-1])
+    texts.check_window(
+        freq="1h",
+        prediction_length=48,
+        item_ids=np.array(["home_load"]),
+        cutoffs=np.array([cutoff]),
+    )
+
+
+def test_explicit_kw_and_duration_parsing(synthetic_history_df: pd.DataFrame) -> None:
+    translator = LocalTextTranslator()
+    texts, records = translator.translate_household(
+        df=synthetic_history_df,
+        future_df=None,
+        scenario_text="7kW EV charging tonight from 23:00 for 6h",
+        calendar_events=[],
+        prediction_length=48,
+        item_id="home_load",
+        target="target",
+        freq="1h",
+    )
+    assert isinstance(texts, ForecastTexts)
+    assert len(records) == 1
+    assert "EV Charging" in records[0].label
+    assert "7 kW" in records[0].label
+    start_step, end_step = records[0].episodes[0]
+    assert (end_step - start_step + 1) == 6
+
+    cutoff = pd.Timestamp(synthetic_history_df["timestamp"].iloc[-1])
+    texts.check_window(
+        freq="1h",
+        prediction_length=48,
+        item_ids=np.array(["home_load"]),
+        cutoffs=np.array([cutoff]),
+    )

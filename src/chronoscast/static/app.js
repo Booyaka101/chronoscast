@@ -2,31 +2,106 @@
   "use strict";
 
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const CURRENCY_SYMBOLS = { USD: "$", EUR: "E", GBP: "£", AUD: "A$", CAD: "C$" };
+
   const state = {
     forecast: null,
     calibration: null,
+    scenarios: [],
+    exportTariffPerKwh: 0.08,
+    standingChargePerDay: 0.45,
+    csvUploadId: null,
+    csvFilename: "",
     showBaseline: true,
     showPv: true,
+    showNet: true,
+    showTariff: true,
+    showEvents: true,
     chartPoints: [],
     chartGeom: null,
+    activeChartIdx: -1,
+    sortKey: "time",
+    sortDir: "asc",
+    tableFilter: "",
+    haYamlLoaded: false,
   };
 
   const els = {
+    metaColorScheme: document.querySelector('meta[name="color-scheme"]'),
+    themeToggleBtn: document.getElementById("theme-toggle-btn"),
+    settingsOpenBtn: document.getElementById("settings-open-btn"),
+    settingsDialog: document.getElementById("settings-dialog"),
+    settingsCloseBtn: document.getElementById("settings-close-btn"),
+    settingsCancelBtn: document.getElementById("settings-cancel-btn"),
+    settingsForm: document.getElementById("settings-form"),
+    testConnectionsBtn: document.getElementById("test-connections-btn"),
+    connTestResults: document.getElementById("conn-test-results"),
+    settingsStatus: document.getElementById("settings-status"),
+    cfgTheme: document.getElementById("cfg-theme"),
+    cfgModelId: document.getElementById("cfg-model-id"),
+    cfgDevice: document.getElementById("cfg-device"),
+    cfgHaUrl: document.getElementById("cfg-ha-url"),
+    cfgHaToken: document.getElementById("cfg-ha-token"),
+    cfgHaTariffEntity: document.getElementById("cfg-ha-tariff-entity"),
+    cfgEmhassUrl: document.getElementById("cfg-emhass-url"),
+    cfgOllamaUrl: document.getElementById("cfg-ollama-url"),
+    cfgOllamaModel: document.getElementById("cfg-ollama-model"),
+    cfgLat: document.getElementById("cfg-lat"),
+    cfgLon: document.getElementById("cfg-lon"),
+    cfgTariffProfile: document.getElementById("cfg-tariff-profile"),
+    cfgTariffRate: document.getElementById("cfg-tariff-rate"),
+    cfgExportRate: document.getElementById("cfg-export-rate"),
+    cfgStandingCharge: document.getElementById("cfg-standing-charge"),
+    cfgPvDampening: document.getElementById("cfg-pv-dampening"),
+    cfgCurrency: document.getElementById("cfg-currency"),
+    cfgConformal: document.getElementById("cfg-conformal"),
     badgeHealth: document.getElementById("badge-health"),
     badgeModel: document.getElementById("badge-model"),
     badgeDevice: document.getElementById("badge-device"),
+    badgeVram: document.getElementById("badge-vram"),
     badgeLatency: document.getElementById("badge-latency"),
     badgeWeather: document.getElementById("badge-weather"),
+    heroTierPill: document.getElementById("hero-tier-pill"),
+    heroTierText: document.getElementById("hero-tier-text"),
+    heroCurrentRate: document.getElementById("hero-current-rate"),
+    heroPlungeBadge: document.getElementById("hero-plunge-badge"),
+    heroRateSub: document.getElementById("hero-rate-sub"),
+    heroCheapCountdown: document.getElementById("hero-cheap-countdown"),
+    heroCheapSpan: document.getElementById("hero-cheap-span"),
+    heroCheapDetail: document.getElementById("hero-cheap-detail"),
+    heroPeakCountdown: document.getElementById("hero-peak-countdown"),
+    heroPeakSpan: document.getElementById("hero-peak-span"),
+    heroPeakDetail: document.getElementById("hero-peak-detail"),
+    heroBillLabel: document.getElementById("hero-bill-label"),
+    heroSavingsPill: document.getElementById("hero-savings-pill"),
+    heroNetBill: document.getElementById("hero-net-bill"),
+    heroBillBreakdown: document.getElementById("hero-bill-breakdown"),
     form: document.getElementById("forecast-form"),
     scenarioInput: document.getElementById("scenario-input"),
+    scenarioNameInput: document.getElementById("scenario-name-input"),
+    saveScenarioBtn: document.getElementById("save-scenario-btn"),
+    savedScenariosList: document.getElementById("saved-scenarios-list"),
     horizonSelect: document.getElementById("horizon-select"),
-    entityInput: document.getElementById("entity-input"),
+    resolutionSelect: document.getElementById("resolution-select"),
+    modelSelect: document.getElementById("model-select"),
+    tariffProfileSelect: document.getElementById("tariff-profile-select"),
     tariffInput: document.getElementById("tariff-input"),
+    entityInput: document.getElementById("entity-input"),
     sourceSelect: document.getElementById("source-select"),
+    pvDampeningInput: document.getElementById("pv-dampening-input"),
+    pvDampeningOut: document.getElementById("pv-dampening-out"),
+    conformalCheckbox: document.getElementById("conformal-checkbox"),
     runBtn: document.getElementById("run-btn"),
+    csvDropzone: document.getElementById("csv-dropzone"),
+    csvFileInput: document.getElementById("csv-file-input"),
+    csvUploadStatus: document.getElementById("csv-upload-status"),
     statementsList: document.getElementById("statements-list"),
+    statementsCount: document.getElementById("statements-count"),
     toggleBaseline: document.getElementById("toggle-baseline"),
     togglePv: document.getElementById("toggle-pv"),
+    toggleNet: document.getElementById("toggle-net"),
+    toggleTariff: document.getElementById("toggle-tariff"),
+    toggleEvents: document.getElementById("toggle-events"),
     chartStage: document.getElementById("chart-stage"),
     chartSvg: document.getElementById("fan-chart"),
     chartTooltip: document.getElementById("chart-tooltip"),
@@ -44,13 +119,20 @@
     calRmse: document.getElementById("cal-rmse"),
     calCoverage: document.getElementById("cal-coverage"),
     calSkill: document.getElementById("cal-skill"),
+    calSparkline: document.getElementById("cal-sparkline"),
+    calSparkSummary: document.getElementById("cal-spark-summary"),
     calRunsBody: document.getElementById("cal-runs-body"),
     refreshCalBtn: document.getElementById("refresh-cal-btn"),
     hafoMeta: document.getElementById("hafo-meta"),
     hafoJson: document.getElementById("hafo-json"),
     emhassMeta: document.getElementById("emhass-meta"),
     emhassJson: document.getElementById("emhass-json"),
+    haYamlView: document.getElementById("ha-yaml-view"),
+    tableFilterInput: document.getElementById("table-filter-input"),
+    tableRowCount: document.getElementById("table-row-count"),
     hourlyBody: document.getElementById("hourly-body"),
+    downloadJsonBtn: document.getElementById("download-json-btn"),
+    downloadCsvBtn: document.getElementById("download-csv-btn"),
     publishHafoBtn: document.getElementById("publish-hafo-btn"),
     publishEmhassBtn: document.getElementById("publish-emhass-btn"),
     actionBanner: document.getElementById("action-banner"),
@@ -67,10 +149,20 @@
     return node;
   }
 
+  function currencyPrefix(code) {
+    return CURRENCY_SYMBOLS[code] || `${code || "USD"} `;
+  }
+
+  function formatMoney(amount, currency = "USD", decimals = 2) {
+    const num = Number(amount || 0);
+    const sign = num < 0 ? "-" : "";
+    return `${sign}${currencyPrefix(currency)}${Math.abs(num).toFixed(decimals)}`;
+  }
+
   function formatUtcShort(isoStr) {
     const dt = new Date(isoStr);
     if (Number.isNaN(dt.getTime())) {
-      return String(isoStr).slice(0, 16);
+      return String(isoStr || "--").slice(0, 16);
     }
     const month = dt.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
     const day = String(dt.getUTCDate()).padStart(2, "0");
@@ -79,11 +171,31 @@
     return `${month} ${day} ${hh}:${mm}`;
   }
 
-  function showBanner(message, isError = false) {
-    els.actionBanner.hidden = false;
-    els.actionBanner.textContent = message;
-    els.actionBanner.classList.toggle("is-ok", !isError);
-    els.actionBanner.classList.toggle("is-err", isError);
+  function formatUtcTimeOnly(isoStr) {
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) {
+      return String(isoStr || "--").slice(11, 16);
+    }
+    const hh = String(dt.getUTCHours()).padStart(2, "0");
+    const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function formatCountdown(minutes) {
+    const mins = Math.round(Number(minutes || 0));
+    if (mins <= 0) return "Active now";
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `In ${m}m`;
+    if (m === 0) return `In ${h}h`;
+    return `In ${h}h ${m}m`;
+  }
+
+  function showBanner(message, isError = false, targetEl = els.actionBanner) {
+    targetEl.hidden = false;
+    targetEl.textContent = message;
+    targetEl.classList.toggle("is-ok", !isError);
+    targetEl.classList.toggle("is-err", isError);
   }
 
   function setLoading(isLoading) {
@@ -94,41 +206,232 @@
     }
   }
 
+  /* Theme management (Modern Web Guidance dark-mode-toggle) */
+  const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function getSystemScheme() {
+    return darkMediaQuery.matches ? "dark" : "light";
+  }
+
+  function getStoredScheme() {
+    try {
+      const val = localStorage.getItem("color-scheme");
+      return val === "light" || val === "dark" ? val : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyThemePreference(mode) {
+    let nextStored = null;
+    if (mode === "light" || mode === "dark") {
+      nextStored = mode;
+    }
+    try {
+      if (nextStored) {
+        localStorage.setItem("color-scheme", nextStored);
+      } else {
+        localStorage.removeItem("color-scheme");
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    if (els.metaColorScheme) {
+      els.metaColorScheme.content = nextStored || "light dark";
+    }
+    if (els.cfgTheme) {
+      els.cfgTheme.value = nextStored || "system";
+    }
+    updateThemeButtonState();
+  }
+
+  function updateThemeButtonState() {
+    const effective = getStoredScheme() || getSystemScheme();
+    const target = effective === "dark" ? "light" : "dark";
+    els.themeToggleBtn.setAttribute("aria-label", `Switch to ${target} theme`);
+  }
+
+  function toggleThemeTwoState() {
+    const current = getStoredScheme() || getSystemScheme();
+    const target = current === "dark" ? "light" : "dark";
+    if (target === getSystemScheme()) {
+      applyThemePreference("system");
+    } else {
+      applyThemePreference(target);
+    }
+  }
+
+  /* HTTP helper */
+  async function fetchJson(url, options = undefined) {
+    const res = await fetch(url, options);
+    const text = await res.text();
+    let payload = null;
+    try {
+      payload = text ? JSON.parse(text) : {};
+    } catch {
+      payload = { detail: text };
+    }
+    if (!res.ok) {
+      throw new Error(payload?.detail || `HTTP ${res.status}`);
+    }
+    return payload;
+  }
+
   function renderHealth(health) {
     if (!health) {
       els.badgeHealth.className = "badge badge-err";
-      els.badgeHealth.innerHTML = '<span class="badge-dot" aria-hidden="true">&#9679;</span><span>Offline</span>';
+      els.badgeHealth.replaceChildren();
+      const dot = document.createElement("span");
+      dot.className = "badge-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = "\u25CF";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Offline";
+      els.badgeHealth.append(dot, lbl);
       return;
     }
     els.badgeHealth.className = "badge badge-ok";
-    els.badgeHealth.innerHTML = '<span class="badge-dot" aria-hidden="true">&#9679;</span><span>Ready</span>';
+    els.badgeHealth.replaceChildren();
+    const dot = document.createElement("span");
+    dot.className = "badge-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.textContent = "\u25CF";
+    const lbl = document.createElement("span");
+    lbl.textContent = "Ready";
+    els.badgeHealth.append(dot, lbl);
+
     els.badgeModel.textContent = `Model: ${health.model_id || "--"}`;
-    const hw = health.cuda_available ? `${health.device} (RTX CUDA)` : `${health.device || "cpu"}`;
+    const hw = health.cuda_available ? `${health.device} (CUDA)` : `${health.device || "cpu"}`;
     els.badgeDevice.textContent = `Device: ${hw}`;
+    if (health.vram_mb !== null && health.vram_mb !== undefined) {
+      els.badgeVram.textContent = `VRAM: ${Number(health.vram_mb).toFixed(0)} MB`;
+    } else {
+      els.badgeVram.textContent = health.cuda_available ? "VRAM: CUDA" : "VRAM: CPU";
+    }
+    if (health.tariff_profile && els.tariffProfileSelect) {
+      els.tariffProfileSelect.value = health.tariff_profile;
+    }
   }
 
-  function renderStatements(statements) {
+  function renderHeroStrip(data) {
+    const tariff = data.tariff;
+    if (!tariff) {
+      els.heroCurrentRate.textContent = "--";
+      els.heroTierText.textContent = "Unavailable";
+      els.heroTierPill.className = "tier-pill tier-standard";
+      els.heroPlungeBadge.hidden = true;
+      els.heroRateSub.textContent = "No tariff data returned";
+      els.heroCheapCountdown.textContent = "--";
+      els.heroCheapSpan.textContent = "--";
+      els.heroCheapDetail.textContent = "Avg rate: --";
+      els.heroPeakCountdown.textContent = "--";
+      els.heroPeakSpan.textContent = "--";
+      els.heroPeakDetail.textContent = "Peak rate: --";
+      els.heroNetBill.textContent = "--";
+      els.heroSavingsPill.textContent = "--";
+      els.heroBillBreakdown.textContent = "--";
+      return;
+    }
+
+    const cur = tariff.currency || "USD";
+    const tier = String(tariff.current_tier || "standard").toLowerCase();
+    els.heroCurrentRate.textContent = `${formatMoney(tariff.current_rate, cur, 3)}/kWh`;
+    els.heroTierText.textContent = tier.toUpperCase();
+    els.heroTierPill.className = `tier-pill tier-${["plunge", "cheap", "standard", "peak"].includes(tier) ? tier : "standard"}`;
+    els.heroPlungeBadge.hidden = !tariff.plunge_pricing;
+    els.heroRateSub.textContent = `Profile: ${tariff.profile} | Standing: ${formatMoney(tariff.standing_charge_per_day, cur, 2)}/day`;
+
+    const cheap = tariff.next_cheap_window;
+    if (cheap) {
+      els.heroCheapCountdown.textContent = formatCountdown(cheap.starts_in_minutes);
+      els.heroCheapSpan.textContent = `${formatUtcShort(cheap.start_time)} - ${formatUtcTimeOnly(cheap.end_time)} UTC`;
+      els.heroCheapDetail.textContent = `Avg: ${formatMoney(cheap.avg_rate, cur, 3)}/kWh | Est ${cheap.duration_hours}h cost: ${formatMoney(cheap.estimated_cost, cur, 2)}`;
+    } else {
+      els.heroCheapCountdown.textContent = "None";
+      els.heroCheapSpan.textContent = "No window found";
+      els.heroCheapDetail.textContent = "Avg rate: --";
+    }
+
+    const peak = tariff.next_peak_window;
+    if (peak) {
+      els.heroPeakCountdown.textContent = formatCountdown(peak.starts_in_minutes);
+      els.heroPeakSpan.textContent = `${formatUtcShort(peak.start_time)} - ${formatUtcTimeOnly(peak.end_time)} UTC`;
+      els.heroPeakDetail.textContent = `Peak avg: ${formatMoney(peak.avg_rate, cur, 3)}/kWh | Est window: ${formatMoney(peak.estimated_cost, cur, 2)}`;
+    } else {
+      els.heroPeakCountdown.textContent = "Clear";
+      els.heroPeakSpan.textContent = "No peak in horizon";
+      els.heroPeakDetail.textContent = "All intervals standard or lower";
+    }
+
+    els.heroBillLabel.textContent = `${data.horizon_hours}h Net Bill Forecast`;
+    els.heroNetBill.textContent = formatMoney(tariff.net_cost_p50, cur, 2);
+    const save = Number(tariff.savings_vs_flat || 0);
+    els.heroSavingsPill.textContent = save >= 0
+      ? `Save ${formatMoney(save, cur, 2)} vs flat`
+      : `+${formatMoney(Math.abs(save), cur, 2)} vs flat`;
+    els.heroSavingsPill.className = `savings-pill ${save >= 0 ? "is-positive" : ""}`;
+    const importOnly = Number(tariff.net_cost_p50 || 0) + Number(tariff.export_credit_p50 || 0) - Number(tariff.standing_charge_total || 0);
+    els.heroBillBreakdown.textContent = `Import: ${formatMoney(importOnly, cur, 2)} | Export: -${formatMoney(tariff.export_credit_p50, cur, 2)} | Standing: +${formatMoney(tariff.standing_charge_total, cur, 2)}`;
+  }
+
+  function formatEpisodeSpan(episodes, steered) {
+    if (!episodes || episodes.length === 0) return "Full horizon";
+    return episodes
+      .map(([start, end]) => {
+        const sIdx = Math.max(0, Math.min(steered.length - 1, Number(start)));
+        const eIdx = Math.max(0, Math.min(steered.length - 1, Number(end)));
+        if (steered.length > 0 && steered[sIdx] && steered[eIdx]) {
+          return `Steps ${start}..${end} (${formatUtcShort(steered[sIdx].time)} to ${formatUtcShort(steered[eIdx].time)})`;
+        }
+        return `Steps ${start}..${end}`;
+      })
+      .join(" | ");
+  }
+
+  function renderStatements(statements, steered = []) {
     els.statementsList.replaceChildren();
-    if (!statements || statements.length === 0) {
+    const list = statements || [];
+    els.statementsCount.textContent = `${list.length} active`;
+
+    if (list.length === 0) {
       const empty = document.createElement("span");
       empty.className = "statement-empty";
       empty.textContent = "Baseline mode (no text steering statements applied).";
       els.statementsList.appendChild(empty);
       return;
     }
-    for (const stmt of statements) {
-      const pill = document.createElement("span");
-      pill.className = "statement-pill";
+
+    for (const stmt of list) {
+      const card = document.createElement("article");
+      card.className = "statement-card";
+
+      const top = document.createElement("div");
+      top.className = "statement-card-top";
 
       const typeTag = document.createElement("span");
       typeTag.className = "statement-type";
       typeTag.textContent = stmt.type;
 
-      const text = document.createElement("span");
-      text.textContent = stmt.sentence;
+      const spanTag = document.createElement("span");
+      spanTag.className = "statement-span";
+      spanTag.textContent = formatEpisodeSpan(stmt.episodes, steered);
 
-      pill.append(typeTag, text);
-      els.statementsList.appendChild(pill);
+      top.append(typeTag, spanTag);
+
+      const title = document.createElement("div");
+      title.className = "statement-title";
+      title.textContent = stmt.label || stmt.type;
+
+      const expl = document.createElement("div");
+      expl.className = "statement-expl";
+      expl.textContent = stmt.explanation || "Chronos-3 text steering adjustment applied to forecast horizon.";
+
+      const sentence = document.createElement("code");
+      sentence.className = "statement-sentence";
+      sentence.textContent = stmt.sentence;
+
+      card.append(top, title, expl, sentence);
+      els.statementsList.appendChild(card);
     }
   }
 
@@ -170,8 +473,11 @@
     }
 
     els.kpiPvKwh.textContent = `${sumPv.toFixed(1)} kWh`;
-    const netKwh = Math.max(0, sumSteered - sumPv);
-    els.kpiNetKwh.textContent = `Net grid import est: ${netKwh.toFixed(1)} kWh`;
+    const netImport = steered.reduce((acc, p, i) => {
+      const pvVal = pv[i] ? Math.max(0, pv[i].p50) : 0;
+      return acc + Math.max(0, p.p50 - pvVal) * stepHours;
+    }, 0);
+    els.kpiNetKwh.textContent = `Net grid import est: ${netImport.toFixed(1)} kWh`;
   }
 
   function renderAggregates(aggregates) {
@@ -199,21 +505,84 @@
 
       const cost = document.createElement("span");
       cost.className = "agg-detail";
-      cost.textContent = `Cost: $${agg.estimated_cost_p50.toFixed(2)} (${agg.currency})`;
+      cost.textContent = `Cost: ${formatMoney(agg.estimated_cost_p50, agg.currency, 2)} (${agg.currency})`;
 
       const band = document.createElement("span");
       band.className = "agg-detail";
-      band.textContent = `Band: ${agg.total_kwh_p10.toFixed(1)}-${agg.total_kwh_p90.toFixed(1)} kWh ($${agg.estimated_cost_p10.toFixed(2)}-$${agg.estimated_cost_p90.toFixed(2)})`;
+      band.textContent = `Band: ${agg.total_kwh_p10.toFixed(1)}-${agg.total_kwh_p90.toFixed(1)} kWh (${formatMoney(agg.estimated_cost_p10, agg.currency, 2)}-${formatMoney(agg.estimated_cost_p90, agg.currency, 2)})`;
 
       card.append(label, main, cost, band);
       els.aggregatesGrid.appendChild(card);
     }
   }
 
-  function renderCalibration(calData) {
-    if (!calData) {
+  function renderHourlySparkline(hourlyProfile) {
+    const svg = els.calSparkline;
+    svg.replaceChildren(svgEl("title", {}, "24-hour hourly MAE sparkline"));
+    const items = Array.isArray(hourlyProfile) ? hourlyProfile : [];
+    if (items.length === 0) {
+      els.calSparkSummary.textContent = "No hourly data yet";
       return;
     }
+
+    const values = items.map((item, idx) => {
+      if (typeof item === "number") return { hour: idx, mae: item };
+      return {
+        hour: Number(item.hour ?? idx),
+        mae: Number(item.mae ?? item.mean_mae ?? item.value ?? 0),
+      };
+    });
+
+    const maxMae = Math.max(0.05, ...values.map((v) => v.mae));
+    const minMae = Math.min(...values.map((v) => v.mae));
+    els.calSparkSummary.textContent = `Min ${minMae.toFixed(3)} kW | Max ${maxMae.toFixed(3)} kW`;
+
+    const w = 460;
+    const h = 68;
+    const pad = { top: 8, right: 8, bottom: 16, left: 8 };
+    const plotW = w - pad.left - pad.right;
+    const plotH = h - pad.top - pad.bottom;
+
+    const barW = plotW / Math.max(1, values.length);
+    for (let i = 0; i < values.length; i += 1) {
+      const v = values[i];
+      const barH = Math.max(2, (v.mae / maxMae) * plotH);
+      const x = pad.left + i * barW + 1.5;
+      const y = pad.top + plotH - barH;
+      const rect = svgEl("rect", {
+        x: x.toFixed(1),
+        y: y.toFixed(1),
+        width: Math.max(2, barW - 3).toFixed(1),
+        height: barH.toFixed(1),
+        rx: 2,
+        fill: "var(--accent)",
+        "fill-opacity": "0.75",
+      });
+      rect.appendChild(svgEl("title", {}, `Hour ${String(v.hour).padStart(2, "0")}:00 UTC - MAE ${v.mae.toFixed(3)} kW`));
+      svg.appendChild(rect);
+    }
+
+    for (const hr of [0, 6, 12, 18, 23]) {
+      const x = pad.left + ((hr + 0.5) / Math.max(1, values.length)) * plotW;
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: x.toFixed(1),
+            y: h - 3,
+            fill: "var(--text-muted)",
+            "font-size": "9",
+            "font-family": "ui-monospace, monospace",
+            "text-anchor": hr === 0 ? "start" : hr === 23 ? "end" : "middle",
+          },
+          `${String(hr).padStart(2, "0")}h`
+        )
+      );
+    }
+  }
+
+  function renderCalibration(calData) {
+    if (!calData) return;
     const summary = calData.summary;
     if (summary) {
       els.calMae.textContent = `${summary.mae.toFixed(3)} kW`;
@@ -223,6 +592,10 @@
       const skillPrefix = skillPct >= 0 ? "+" : "";
       els.calSkill.textContent = `${skillPrefix}${skillPct.toFixed(1)}%`;
       els.calSkill.className = skillPct >= 0 ? "kpi-neg" : "kpi-pos";
+    }
+
+    if (calData.hourly_profile) {
+      renderHourlySparkline(calData.hourly_profile);
     }
 
     const runs = calData.runs || [];
@@ -257,66 +630,136 @@
     }
   }
 
-  function renderPayloads(data) {
-    const hafoEntity = data.hafo_payload?.entity_id || "sensor.chronoscast_home_power_forecast";
-    els.hafoMeta.textContent = `POST /api/states/${hafoEntity}`;
-    els.hafoJson.textContent = JSON.stringify(data.hafo_payload || {}, null, 2);
-
-    const horizon = data.emhass_payload?.prediction_horizon || 0;
-    els.emhassMeta.textContent = `POST /action/naive-mpc-optim (${horizon} steps, Watts)`;
-    els.emhassJson.textContent = JSON.stringify(data.emhass_payload || {}, null, 2);
-
-    els.hourlyBody.replaceChildren();
+  function buildForecastRows(data) {
     const steered = data.steered || [];
     const baseline = data.baseline || [];
     const pv = data.pv_forecast || [];
+    const slots = data.tariff?.slots || [];
     const pvMap = new Map(pv.map((p) => [p.time, p.p50]));
+    const slotMap = new Map(slots.map((s) => [s.time, s]));
 
-    if (steered.length === 0) {
+    return steered.map((s, i) => {
+      const b = baseline[i];
+      const baseVal = b ? Number(b.p50) : Number(s.p50);
+      const pvVal = pvMap.has(s.time) ? Number(pvMap.get(s.time)) : (pv[i] ? Number(pv[i].p50) : 0);
+      const slot = slotMap.get(s.time) || slots[i] || null;
+      const p25 = s.p25 !== null && s.p25 !== undefined ? Number(s.p25) : null;
+      const p75 = s.p75 !== null && s.p75 !== undefined ? Number(s.p75) : null;
+      return {
+        time: s.time,
+        timeFormatted: formatUtcShort(s.time),
+        base: baseVal,
+        p10: Number(s.p10),
+        p25,
+        p50: Number(s.p50),
+        p75,
+        p90: Number(s.p90),
+        delta: Number(s.p50) - baseVal,
+        pv: pvVal,
+        net: Number(s.p50) - pvVal,
+        rate: slot ? Number(slot.import_rate) : null,
+        tier: slot ? String(slot.tier) : "",
+      };
+    });
+  }
+
+  function renderForecastTable() {
+    if (!state.forecast) return;
+    const currency = state.forecast.tariff?.currency || "USD";
+    const filter = state.tableFilter.trim().toLowerCase();
+    let rows = buildForecastRows(state.forecast);
+
+    if (filter) {
+      rows = rows.filter(
+        (r) =>
+          r.timeFormatted.toLowerCase().includes(filter) ||
+          r.time.toLowerCase().includes(filter) ||
+          r.tier.toLowerCase().includes(filter)
+      );
+    }
+
+    const dir = state.sortDir === "desc" ? -1 : 1;
+    const key = state.sortKey;
+    rows.sort((a, b) => {
+      const av = a[key];
+      const bv = b[key];
+      if (key === "time") {
+        return av.localeCompare(bv) * dir;
+      }
+      const an = av === null || av === undefined ? -Infinity : Number(av);
+      const bn = bv === null || bv === undefined ? -Infinity : Number(bv);
+      return (an - bn) * dir;
+    });
+
+    els.tableRowCount.textContent = `${rows.length} rows`;
+    els.hourlyBody.replaceChildren();
+
+    if (rows.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 7;
-      td.textContent = "No forecast points available.";
+      td.colSpan = 11;
+      td.textContent = "No matching forecast rows.";
       tr.appendChild(td);
       els.hourlyBody.appendChild(tr);
       return;
     }
 
-    for (let i = 0; i < steered.length; i += 1) {
-      const s = steered[i];
-      const b = baseline[i];
-      const baseVal = b ? b.p50 : s.p50;
-      const delta = s.p50 - baseVal;
-      const pvVal = pvMap.has(s.time) ? pvMap.get(s.time) : (pv[i] ? pv[i].p50 : 0);
-
+    for (const r of rows) {
       const tr = document.createElement("tr");
-      const rowValues = [
-        formatUtcShort(s.time),
-        baseVal.toFixed(3),
-        s.p10.toFixed(3),
-        s.p50.toFixed(3),
-        s.p90.toFixed(3),
-        `${delta >= 0 ? "+" : ""}${delta.toFixed(3)}`,
-        Number(pvVal).toFixed(3),
+
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = r.timeFormatted;
+      tr.appendChild(th);
+
+      const rateText = r.rate !== null ? `${formatMoney(r.rate, currency, 3)} (${r.tier})` : "--";
+      const vals = [
+        r.base.toFixed(3),
+        r.p10.toFixed(3),
+        r.p25 !== null ? r.p25.toFixed(3) : "--",
+        r.p50.toFixed(3),
+        r.p75 !== null ? r.p75.toFixed(3) : "--",
+        r.p90.toFixed(3),
+        `${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(3)}`,
+        r.pv.toFixed(3),
+        r.net.toFixed(3),
+        rateText,
       ];
-      for (const cellVal of rowValues) {
+
+      for (const val of vals) {
         const td = document.createElement("td");
-        td.textContent = cellVal;
+        td.textContent = val;
         tr.appendChild(td);
       }
       els.hourlyBody.appendChild(tr);
     }
   }
 
+  function renderPayloads(data) {
+    const hafoEntity = data.hafo_payload?.entity_id || "sensor.chronoscast_home_power_forecast";
+    els.hafoMeta.textContent = `POST /api/states/${hafoEntity}`;
+    els.hafoJson.textContent = JSON.stringify(data.hafo_payload || {}, null, 2);
+
+    const horizon = data.emhass_payload?.prediction_horizon || 0;
+    els.emhassMeta.textContent = `POST /action/naive-mpc-optim (${horizon} steps, Watts & rates)`;
+    els.emhassJson.textContent = JSON.stringify(data.emhass_payload || {}, null, 2);
+
+    renderForecastTable();
+  }
+
   function renderChart(data) {
     const svg = els.chartSvg;
-    svg.replaceChildren();
+    svg.replaceChildren(svgEl("title", {}, "ChronosCast Load, Solar PV, and Tariff Fan Chart"));
 
     const histSlice = (data.history || []).slice(-48);
     const steered = data.steered || [];
     const baseline = data.baseline || [];
     const pv = data.pv_forecast || [];
+    const slots = data.tariff?.slots || [];
+    const statements = data.statements || [];
+
     const pvByTime = new Map(pv.map((p) => [p.time, p.p50]));
+    const slotByTime = new Map(slots.map((s) => [s.time, s]));
 
     const points = [];
     for (const h of histSlice) {
@@ -326,24 +769,50 @@
         hist: Number(h.value),
         base: null,
         p10: null,
+        p25: null,
         p50: null,
+        p75: null,
         p90: null,
         pv: null,
+        net: null,
+        rate: null,
+        tier: null,
+        events: [],
       });
     }
+
     for (let i = 0; i < steered.length; i += 1) {
       const s = steered[i];
       const b = baseline[i];
       const pvVal = pvByTime.has(s.time) ? pvByTime.get(s.time) : (pv[i] ? pv[i].p50 : null);
+      const pvNum = pvVal !== null && pvVal !== undefined ? Number(pvVal) : null;
+      const slot = slotByTime.get(s.time) || slots[i] || null;
+      const activeEvents = [];
+      for (const stmt of statements) {
+        for (const [epStart, epEnd] of stmt.episodes || []) {
+          if (i >= epStart && i <= epEnd) {
+            activeEvents.push(stmt.label || stmt.type);
+            break;
+          }
+        }
+      }
+
       points.push({
         kind: "forecast",
+        forecastIdx: i,
         time: s.time,
         hist: null,
         base: b ? Number(b.p50) : null,
         p10: Number(s.p10),
+        p25: s.p25 !== null && s.p25 !== undefined ? Number(s.p25) : null,
         p50: Number(s.p50),
+        p75: s.p75 !== null && s.p75 !== undefined ? Number(s.p75) : null,
         p90: Number(s.p90),
-        pv: pvVal !== null && pvVal !== undefined ? Number(pvVal) : null,
+        pv: pvNum,
+        net: pvNum !== null ? Number(s.p50) - pvNum : Number(s.p50),
+        rate: slot ? Number(slot.import_rate) : null,
+        tier: slot ? String(slot.tier) : null,
+        events: activeEvents,
       });
     }
 
@@ -354,31 +823,126 @@
     }
 
     const width = 960;
-    const height = 360;
-    const pad = { top: 20, right: 24, bottom: 38, left: 54 };
+    const height = 390;
+    const hasTariffRates = state.showTariff && slots.length > 0;
+    const pad = { top: 26, right: hasTariffRates ? 62 : 24, bottom: 38, left: 56 };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
 
+    let minY = 0.0;
     let maxY = 1.0;
     for (const pt of points) {
       if (pt.hist !== null) maxY = Math.max(maxY, pt.hist);
       if (pt.p90 !== null) maxY = Math.max(maxY, pt.p90);
+      if (pt.p10 !== null) minY = Math.min(minY, pt.p10);
       if (state.showBaseline && pt.base !== null) maxY = Math.max(maxY, pt.base);
       if (state.showPv && pt.pv !== null) maxY = Math.max(maxY, pt.pv);
+      if (state.showNet && pt.net !== null) {
+        minY = Math.min(minY, pt.net);
+        maxY = Math.max(maxY, pt.net);
+      }
     }
+    minY = minY < 0 ? Math.floor(minY * 2) / 2 : 0;
     maxY = Math.ceil(maxY * 1.15 * 2) / 2;
+    const spanY = Math.max(0.5, maxY - minY);
+
+    let minRate = 0;
+    let maxRate = 0.5;
+    if (hasTariffRates) {
+      const rates = slots.map((s) => Number(s.import_rate));
+      minRate = Math.min(0, ...rates);
+      maxRate = Math.max(0.1, ...rates) * 1.15;
+    }
+    const spanRate = Math.max(0.05, maxRate - minRate);
 
     const xAt = (idx) =>
       points.length === 1
         ? pad.left + plotW / 2
         : pad.left + (idx / (points.length - 1)) * plotW;
-    const yAt = (val) => pad.top + plotH - (Math.max(0, val) / maxY) * plotH;
+    const yAt = (val) => pad.top + plotH - ((val - minY) / spanY) * plotH;
+    const yRateAt = (rate) => pad.top + plotH - ((rate - minRate) / spanRate) * plotH;
 
-    state.chartGeom = { width, height, pad, plotW, plotH, maxY, xAt, yAt };
+    state.chartGeom = { width, height, pad, plotW, plotH, minY, maxY, xAt, yAt, hasTariffRates };
+    const forecastStartIdx = histSlice.length;
 
+    /* 1. Tariff tier background shading */
+    if (hasTariffRates && steered.length > 0) {
+      const tierFill = {
+        plunge: { color: "var(--green)", opacity: "0.18" },
+        cheap: { color: "var(--green)", opacity: "0.09" },
+        standard: { color: "var(--accent)", opacity: "0.02" },
+        peak: { color: "var(--red)", opacity: "0.12" },
+      };
+      const stepW = plotW / Math.max(1, points.length - 1);
+      for (let i = forecastStartIdx; i < points.length; i += 1) {
+        const tier = points[i].tier;
+        if (!tier || !tierFill[tier] || tier === "standard") continue;
+        const cx = xAt(i);
+        const xLeft = Math.max(xAt(forecastStartIdx), cx - stepW / 2);
+        const xRight = Math.min(width - pad.right, cx + stepW / 2);
+        svg.appendChild(
+          svgEl("rect", {
+            x: xLeft.toFixed(1),
+            y: pad.top,
+            width: Math.max(1, xRight - xLeft).toFixed(1),
+            height: plotH,
+            fill: tierFill[tier].color,
+            "fill-opacity": tierFill[tier].opacity,
+          })
+        );
+      }
+    }
+
+    /* 2. Chronos-3 Statement episode shaded bands */
+    if (state.showEvents && statements.length > 0 && steered.length > 0) {
+      statements.forEach((stmt, sIdx) => {
+        for (const [epStart, epEnd] of stmt.episodes || []) {
+          const i0 = forecastStartIdx + Math.max(0, Math.min(steered.length - 1, Number(epStart)));
+          const i1 = forecastStartIdx + Math.max(0, Math.min(steered.length - 1, Number(epEnd)));
+          if (i1 < i0) continue;
+          const x0 = Math.max(pad.left, xAt(i0));
+          const x1 = Math.min(width - pad.right, Math.max(x0 + 6, xAt(i1)));
+          svg.appendChild(
+            svgEl("rect", {
+              x: x0.toFixed(1),
+              y: pad.top,
+              width: Math.max(1, x1 - x0).toFixed(1),
+              height: plotH,
+              fill: "var(--violet)",
+              "fill-opacity": "0.11",
+              stroke: "var(--violet)",
+              "stroke-opacity": "0.35",
+              "stroke-dasharray": "3 3",
+            })
+          );
+          const labelText = (stmt.label || stmt.type).slice(0, 22);
+          const nearRightEdge = x0 + 140 > width - pad.right;
+          const labelX = nearRightEdge
+            ? Math.max(pad.left + 5, Math.min(width - pad.right - 5, x1 - 5))
+            : Math.min(width - pad.right - 5, x0 + 5);
+          svg.appendChild(
+            svgEl(
+              "text",
+              {
+                x: labelX.toFixed(1),
+                y: pad.top + 14 + (sIdx % 2) * 13,
+                fill: "var(--violet)",
+                "font-size": "10",
+                "font-weight": "700",
+                "font-family": "ui-sans-serif, system-ui, sans-serif",
+                "text-anchor": nearRightEdge ? "end" : "start",
+              },
+              labelText
+            )
+          );
+        }
+      });
+    }
+
+    /* 3. Gridlines & Left Y-Axis (kW) */
     const gridSteps = 5;
     for (let i = 0; i <= gridSteps; i += 1) {
-      const val = (maxY / gridSteps) * i;
+      const val = minY + (spanY / gridSteps) * i;
       const y = yAt(val);
       svg.appendChild(
         svgEl("line", {
@@ -386,8 +950,8 @@
           y1: y,
           x2: width - pad.right,
           y2: y,
-          stroke: "#233044",
-          "stroke-width": i === 0 ? "1.5" : "1",
+          stroke: "var(--chart-grid)",
+          "stroke-width": Math.abs(val) < 0.01 ? "1.6" : "1",
         })
       );
       svg.appendChild(
@@ -396,7 +960,7 @@
           {
             x: pad.left - 8,
             y: y + 4,
-            fill: "#9fb0c7",
+            fill: "var(--text-muted)",
             "font-size": "11",
             "font-family": "ui-monospace, monospace",
             "text-anchor": "end",
@@ -406,7 +970,46 @@
       );
     }
 
-    const tickCount = Math.min(6, points.length);
+    if (minY < 0) {
+      const zeroY = yAt(0);
+      svg.appendChild(
+        svgEl("line", {
+          x1: pad.left,
+          y1: zeroY,
+          x2: width - pad.right,
+          y2: zeroY,
+          stroke: "var(--border-strong)",
+          "stroke-width": "1.2",
+          "stroke-dasharray": "2 2",
+        })
+      );
+    }
+
+    /* Right Y-Axis (Tariff rate) */
+    if (hasTariffRates) {
+      const curSym = currencyPrefix(data.tariff?.currency || "USD");
+      for (let i = 0; i <= 4; i += 1) {
+        const rateVal = minRate + (spanRate / 4) * i;
+        const y = yRateAt(rateVal);
+        svg.appendChild(
+          svgEl(
+            "text",
+            {
+              x: width - pad.right + 8,
+              y: y + 4,
+              fill: "var(--violet)",
+              "font-size": "10.5",
+              "font-family": "ui-monospace, monospace",
+              "text-anchor": "start",
+            },
+            `${curSym}${rateVal.toFixed(2)}`
+          )
+        );
+      }
+    }
+
+    /* X-Axis time ticks */
+    const tickCount = Math.min(7, points.length);
     for (let t = 0; t < tickCount; t += 1) {
       const idx = Math.round((t / Math.max(1, tickCount - 1)) * (points.length - 1));
       const x = xAt(idx);
@@ -416,7 +1019,7 @@
           y1: pad.top + plotH,
           x2: x,
           y2: pad.top + plotH + 5,
-          stroke: "#445570",
+          stroke: "var(--border-strong)",
         })
       );
       svg.appendChild(
@@ -425,7 +1028,7 @@
           {
             x,
             y: height - 10,
-            fill: "#9fb0c7",
+            fill: "var(--text-muted)",
             "font-size": "11",
             "font-family": "ui-monospace, monospace",
             "text-anchor": t === 0 ? "start" : t === tickCount - 1 ? "end" : "middle",
@@ -435,26 +1038,16 @@
       );
     }
 
-    const forecastStartIdx = histSlice.length;
+    /* 4. Now divider */
     if (forecastStartIdx > 0 && forecastStartIdx < points.length) {
       const nowX = xAt(forecastStartIdx);
-      svg.appendChild(
-        svgEl("rect", {
-          x: nowX,
-          y: pad.top,
-          width: width - pad.right - nowX,
-          height: plotH,
-          fill: "#38bdf8",
-          "fill-opacity": "0.04",
-        })
-      );
       svg.appendChild(
         svgEl("line", {
           x1: nowX,
           y1: pad.top,
           x2: nowX,
           y2: pad.top + plotH,
-          stroke: "#475569",
+          stroke: "var(--border-strong)",
           "stroke-dasharray": "4 4",
         })
       );
@@ -463,34 +1056,57 @@
           "text",
           {
             x: nowX + 6,
-            y: pad.top + 13,
-            fill: "#9fb0c7",
+            y: pad.top - 8,
+            fill: "var(--text-muted)",
             "font-size": "11",
-            "font-weight": "600",
+            "font-weight": "700",
           },
-          "Forecast ->"
+          "Now | Forecast ->"
         )
       );
     }
 
+    /* 5. Outer p10-p90 ribbon + Inner p25-p75 quartile ribbon */
     if (steered.length > 0) {
-      const upper = [];
-      const lower = [];
+      const upperOuter = [];
+      const lowerOuter = [];
+      const upperInner = [];
+      const lowerInner = [];
+      let hasQuartiles = true;
+
       for (let i = forecastStartIdx; i < points.length; i += 1) {
         const pt = points[i];
-        const x = xAt(i);
-        upper.push(`${x.toFixed(1)},${yAt(pt.p90).toFixed(1)}`);
-        lower.unshift(`${x.toFixed(1)},${yAt(pt.p10).toFixed(1)}`);
+        const x = xAt(i).toFixed(1);
+        upperOuter.push(`${x},${yAt(pt.p90).toFixed(1)}`);
+        lowerOuter.unshift(`${x},${yAt(pt.p10).toFixed(1)}`);
+        if (pt.p25 !== null && pt.p75 !== null) {
+          upperInner.push(`${x},${yAt(pt.p75).toFixed(1)}`);
+          lowerInner.unshift(`${x},${yAt(pt.p25).toFixed(1)}`);
+        } else {
+          hasQuartiles = false;
+        }
       }
+
       svg.appendChild(
         svgEl("polygon", {
-          points: `${upper.join(" ")} ${lower.join(" ")}`,
-          fill: "#38bdf8",
-          "fill-opacity": "0.22",
+          points: `${upperOuter.join(" ")} ${lowerOuter.join(" ")}`,
+          fill: "var(--accent)",
+          "fill-opacity": "0.14",
         })
       );
+
+      if (hasQuartiles && upperInner.length > 0) {
+        svg.appendChild(
+          svgEl("polygon", {
+            points: `${upperInner.join(" ")} ${lowerInner.join(" ")}`,
+            fill: "var(--accent)",
+            "fill-opacity": "0.28",
+          })
+        );
+      }
     }
 
+    /* 6. Curves */
     if (histSlice.length > 0) {
       const histCoords = [];
       for (let i = 0; i < forecastStartIdx; i += 1) {
@@ -503,67 +1119,77 @@
         svgEl("polyline", {
           points: histCoords.join(" "),
           fill: "none",
-          stroke: "#64748b",
+          stroke: "var(--chart-history)",
           "stroke-width": "2",
         })
       );
     }
 
-    if (state.showBaseline && steered.length > 0) {
-      const baseCoords = [];
+    const drawForecastPolyline = (getter, stroke, strokeWidth, dash = null) => {
+      const coords = [];
       for (let i = forecastStartIdx; i < points.length; i += 1) {
-        if (points[i].base !== null) {
-          baseCoords.push(`${xAt(i).toFixed(1)},${yAt(points[i].base).toFixed(1)}`);
+        const val = getter(points[i]);
+        if (val !== null && val !== undefined) {
+          coords.push(`${xAt(i).toFixed(1)},${yAt(val).toFixed(1)}`);
         }
       }
-      if (baseCoords.length > 0) {
-        svg.appendChild(
-          svgEl("polyline", {
-            points: baseCoords.join(" "),
-            fill: "none",
-            stroke: "#94a3b8",
-            "stroke-width": "2",
-            "stroke-dasharray": "6 4",
-          })
-        );
-      }
-    }
-
-    if (state.showPv && steered.length > 0) {
-      const pvCoords = [];
-      for (let i = forecastStartIdx; i < points.length; i += 1) {
-        if (points[i].pv !== null) {
-          pvCoords.push(`${xAt(i).toFixed(1)},${yAt(points[i].pv).toFixed(1)}`);
-        }
-      }
-      if (pvCoords.length > 0) {
-        svg.appendChild(
-          svgEl("polyline", {
-            points: pvCoords.join(" "),
-            fill: "none",
-            stroke: "#f59e0b",
-            "stroke-width": "2",
-            "stroke-dasharray": "2 3",
-          })
-        );
-      }
-    }
-
-    if (steered.length > 0) {
-      const steeredCoords = [];
-      for (let i = forecastStartIdx; i < points.length; i += 1) {
-        steeredCoords.push(`${xAt(i).toFixed(1)},${yAt(points[i].p50).toFixed(1)}`);
-      }
-      svg.appendChild(
-        svgEl("polyline", {
-          points: steeredCoords.join(" "),
+      if (coords.length > 0) {
+        const attrs = {
+          points: coords.join(" "),
           fill: "none",
-          stroke: "#38bdf8",
-          "stroke-width": "2.75",
-        })
-      );
+          stroke,
+          "stroke-width": String(strokeWidth),
+        };
+        if (dash) attrs["stroke-dasharray"] = dash;
+        svg.appendChild(svgEl("polyline", attrs));
+      }
+    };
+
+    if (state.showBaseline && steered.length > 0) {
+      drawForecastPolyline((pt) => pt.base, "var(--chart-baseline)", 2, "6 4");
+    }
+    if (state.showPv && steered.length > 0) {
+      drawForecastPolyline((pt) => pt.pv, "var(--amber)", 2, "2 3");
+    }
+    if (state.showNet && steered.length > 0) {
+      drawForecastPolyline((pt) => pt.net, "var(--green)", 2);
+    }
+    if (steered.length > 0) {
+      drawForecastPolyline((pt) => pt.p50, "var(--accent)", 2.8);
     }
 
+    /* Tariff step line on right axis */
+    if (hasTariffRates && steered.length > 0) {
+      const stepW = plotW / Math.max(1, points.length - 1);
+      const stepParts = [];
+      for (let i = forecastStartIdx; i < points.length; i += 1) {
+        const rate = points[i].rate;
+        if (rate === null) continue;
+        const x = xAt(i);
+        const y = yRateAt(rate);
+        if (stepParts.length === 0) {
+          stepParts.push(`M ${x.toFixed(1)} ${y.toFixed(1)}`);
+        } else {
+          stepParts.push(`H ${x.toFixed(1)} V ${y.toFixed(1)}`);
+        }
+        if (i === points.length - 1) {
+          stepParts.push(`H ${Math.min(width - pad.right, x + stepW / 2).toFixed(1)}`);
+        }
+      }
+      if (stepParts.length > 0) {
+        svg.appendChild(
+          svgEl("path", {
+            d: stepParts.join(" "),
+            fill: "none",
+            stroke: "var(--violet)",
+            "stroke-width": "1.75",
+            "stroke-opacity": "0.9",
+          })
+        );
+      }
+    }
+
+    /* 7. Crosshair overlay */
     const overlay = svgEl("g", { id: "chart-crosshair", visibility: "hidden" });
     overlay.appendChild(
       svgEl("line", {
@@ -572,7 +1198,8 @@
         y1: pad.top,
         x2: 0,
         y2: pad.top + plotH,
-        stroke: "#e2e8f0",
+        stroke: "var(--text)",
+        "stroke-opacity": "0.55",
         "stroke-width": "1",
         "stroke-dasharray": "3 3",
       })
@@ -583,29 +1210,22 @@
         cx: 0,
         cy: 0,
         r: 4.5,
-        fill: "#38bdf8",
-        stroke: "#0b0f14",
+        fill: "var(--accent)",
+        stroke: "var(--bg)",
         "stroke-width": "2",
       })
     );
     svg.appendChild(overlay);
   }
 
-  function updateTooltipFromClientX(clientX) {
-    if (!state.chartGeom || state.chartPoints.length === 0) {
-      return;
-    }
+  function showTooltipAtIndex(idx) {
+    if (!state.chartGeom || state.chartPoints.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(state.chartPoints.length - 1, idx));
+    state.activeChartIdx = clampedIdx;
+    const pt = state.chartPoints[clampedIdx];
+    const { width, xAt, yAt } = state.chartGeom;
     const rect = els.chartSvg.getBoundingClientRect();
-    if (rect.width <= 0) {
-      return;
-    }
-    const { width, pad, plotW, xAt, yAt } = state.chartGeom;
-    const svgX = ((clientX - rect.left) / rect.width) * width;
-    const clampedX = Math.max(pad.left, Math.min(pad.left + plotW, svgX));
-    const ratio = (clampedX - pad.left) / plotW;
-    const idx = Math.max(0, Math.min(state.chartPoints.length - 1, Math.round(ratio * (state.chartPoints.length - 1))));
-    const pt = state.chartPoints[idx];
-    const px = xAt(idx);
+    const px = xAt(clampedIdx);
     const valY = pt.kind === "history" ? pt.hist : pt.p50;
     const py = yAt(valY);
 
@@ -620,12 +1240,16 @@
       dot.setAttribute("cy", py);
     }
 
+    const currency = state.forecast?.tariff?.currency || "USD";
     const rows = [];
     if (pt.kind === "history") {
       rows.push(["Observed", `${pt.hist.toFixed(3)} kW`]);
     } else {
       rows.push(["Steered p50", `${pt.p50.toFixed(3)} kW`]);
-      rows.push(["p10 - p90", `${pt.p10.toFixed(2)} - ${pt.p90.toFixed(2)} kW`]);
+      if (pt.p25 !== null && pt.p75 !== null) {
+        rows.push(["p25 - p75 (50%)", `${pt.p25.toFixed(2)} - ${pt.p75.toFixed(2)} kW`]);
+      }
+      rows.push(["p10 - p90 (80%)", `${pt.p10.toFixed(2)} - ${pt.p90.toFixed(2)} kW`]);
       if (pt.base !== null) {
         const delta = pt.p50 - pt.base;
         rows.push(["Baseline p50", `${pt.base.toFixed(3)} kW`]);
@@ -633,6 +1257,12 @@
       }
       if (pt.pv !== null) {
         rows.push(["Solar PV", `${pt.pv.toFixed(3)} kW`]);
+      }
+      if (pt.net !== null) {
+        rows.push(["Net Grid", `${pt.net >= 0 ? "+" : ""}${pt.net.toFixed(3)} kW`]);
+      }
+      if (pt.rate !== null) {
+        rows.push(["Tariff", `${formatMoney(pt.rate, currency, 3)} (${pt.tier || "--"})`]);
       }
     }
 
@@ -653,15 +1283,34 @@
       els.chartTooltip.appendChild(r);
     }
 
+    if (pt.events && pt.events.length > 0) {
+      const ev = document.createElement("div");
+      ev.className = "tooltip-event";
+      ev.textContent = `Events: ${pt.events.join(", ")}`;
+      els.chartTooltip.appendChild(ev);
+    }
+
     els.chartTooltip.hidden = false;
     const stageRect = els.chartStage.getBoundingClientRect();
-    const tipWidth = els.chartTooltip.offsetWidth || 200;
-    const relX = ((px / width) * rect.width);
+    const tipWidth = els.chartTooltip.offsetWidth || 225;
+    const relX = rect.width > 0 ? (px / width) * rect.width : px;
     const leftPx = relX + tipWidth + 24 > stageRect.width
       ? Math.max(8, relX - tipWidth - 14)
       : relX + 14;
     els.chartTooltip.style.left = `${leftPx}px`;
     els.chartTooltip.style.top = "12px";
+  }
+
+  function updateTooltipFromClientX(clientX) {
+    if (!state.chartGeom || state.chartPoints.length === 0) return;
+    const rect = els.chartSvg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const { width, pad, plotW } = state.chartGeom;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    const clampedX = Math.max(pad.left, Math.min(pad.left + plotW, svgX));
+    const ratio = (clampedX - pad.left) / plotW;
+    const idx = Math.round(ratio * (state.chartPoints.length - 1));
+    showTooltipAtIndex(idx);
   }
 
   function hideTooltip() {
@@ -677,13 +1326,19 @@
     els.badgeModel.textContent = `Model: ${data.model_id}`;
     els.badgeDevice.textContent = `Device: ${data.device}`;
     els.badgeLatency.textContent = `Latency: ${Number(data.inference_seconds).toFixed(2)}s`;
+    if (data.vram_mb !== null && data.vram_mb !== undefined) {
+      els.badgeVram.textContent = `VRAM: ${Number(data.vram_mb).toFixed(0)} MB`;
+    }
     if (data.weather) {
       const cacheTag = data.weather.cached ? " (cached)" : "";
       els.badgeWeather.textContent = `Weather: ${data.weather.source}${cacheTag}`;
     }
 
-    els.chartSubtitle.textContent = `${data.entity_id} | ${data.horizon_hours}h horizon (${data.step_minutes}m step) | ${data.history.length} history pts`;
-    renderStatements(data.statements);
+    const conformalNote = data.conformal_applied ? " | Conformal ON" : "";
+    els.chartSubtitle.textContent = `${data.entity_id} | ${data.horizon_hours}h (${data.step_minutes}m step) | PV ${Number(data.pv_dampening ?? 1).toFixed(2)}x${conformalNote}`;
+
+    renderHeroStrip(data);
+    renderStatements(data.statements, data.steered || []);
     renderChart(data);
     renderKpis(data);
     renderAggregates(data.aggregates);
@@ -693,23 +1348,251 @@
       renderCalibration({
         summary: data.calibration,
         runs: state.calibration?.runs || [],
+        hourly_profile: state.calibration?.hourly_profile || [],
       });
     }
   }
 
-  async function fetchJson(url, options = undefined) {
-    const res = await fetch(url, options);
-    const text = await res.text();
-    let payload = null;
+  /* Saved Scenarios CRUD */
+  function renderSavedScenarios(scenarios) {
+    state.scenarios = scenarios || [];
+    els.savedScenariosList.replaceChildren();
+    if (state.scenarios.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "statement-empty";
+      empty.textContent = "No saved scenarios yet.";
+      els.savedScenariosList.appendChild(empty);
+      return;
+    }
+
+    for (const sc of state.scenarios) {
+      const wrap = document.createElement("span");
+      wrap.className = "saved-chip-wrap";
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "saved-chip-btn";
+      applyBtn.textContent = sc.name;
+      applyBtn.addEventListener("click", () => {
+        els.scenarioInput.value = sc.scenario_text;
+        runForecast();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "saved-chip-del";
+      delBtn.setAttribute("aria-label", `Delete saved scenario ${sc.name}`);
+      delBtn.textContent = "\u00D7";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await fetchJson(`/api/scenarios/${sc.id}`, { method: "DELETE" });
+          await refreshScenarios();
+          showBanner(`Deleted scenario "${sc.name}".`);
+        } catch (err) {
+          showBanner(`Failed to delete scenario: ${err.message}`, true);
+        }
+      });
+
+      wrap.append(applyBtn, delBtn);
+      els.savedScenariosList.appendChild(wrap);
+    }
+  }
+
+  async function refreshScenarios() {
     try {
-      payload = text ? JSON.parse(text) : {};
+      const data = await fetchJson("/api/scenarios");
+      const list = Array.isArray(data) ? data : (data.scenarios || []);
+      renderSavedScenarios(list);
     } catch {
-      payload = { detail: text };
+      /* keep non-fatal on initial load */
     }
-    if (!res.ok) {
-      throw new Error(payload?.detail || `HTTP ${res.status}`);
+  }
+
+  async function saveCurrentScenario() {
+    const scenarioText = els.scenarioInput.value.trim();
+    if (!scenarioText) {
+      showBanner("Enter a scenario prompt before saving.", true);
+      return;
     }
-    return payload;
+    const name = els.scenarioNameInput.value.trim() || scenarioText.slice(0, 28);
+    try {
+      await fetchJson("/api/scenarios", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          scenario_text: scenarioText,
+          category: "custom",
+          pinned: false,
+        }),
+      });
+      els.scenarioNameInput.value = "";
+      await refreshScenarios();
+      showBanner(`Saved scenario "${name}".`);
+    } catch (err) {
+      showBanner(`Failed to save scenario: ${err.message}`, true);
+    }
+  }
+
+  /* CSV Upload */
+  async function uploadCsvFile(file) {
+    if (!file) return;
+    els.csvUploadStatus.textContent = `Uploading ${file.name}...`;
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("step_minutes", els.resolutionSelect.value || "60");
+      const res = await fetch("/api/upload-csv", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.detail || `HTTP ${res.status}`);
+      }
+      state.csvUploadId = data.upload_id;
+      state.csvFilename = file.name;
+      els.csvUploadStatus.textContent = `${file.name}: ${data.rows} rows (mean ${Number(data.mean_kw).toFixed(2)} kW, peak ${Number(data.peak_kw).toFixed(2)} kW)`;
+      els.sourceSelect.value = "csv";
+      showBanner(`Uploaded ${file.name} (${data.rows} rows). Running forecast...`);
+      await runForecast();
+    } catch (err) {
+      els.csvUploadStatus.textContent = `Upload failed: ${err.message}`;
+      showBanner(`CSV upload error: ${err.message}`, true);
+    }
+  }
+
+  /* Settings Modal */
+  function populateSettingsForm(cfg) {
+    if (!cfg) return;
+    els.cfgTheme.value = getStoredScheme() || "system";
+    if (cfg.model_id) els.cfgModelId.value = cfg.model_id;
+    if (cfg.device) els.cfgDevice.value = cfg.device;
+    els.cfgHaUrl.value = cfg.ha_url || "";
+    els.cfgHaToken.value = cfg.ha_token || "";
+    els.cfgHaTariffEntity.value = cfg.ha_tariff_entity || "";
+    els.cfgEmhassUrl.value = cfg.emhass_url || "";
+    els.cfgOllamaUrl.value = cfg.ollama_url || "";
+    els.cfgOllamaModel.value = cfg.ollama_model || "llama3.2";
+    els.cfgLat.value = cfg.open_meteo_lat ?? 52.52;
+    els.cfgLon.value = cfg.open_meteo_lon ?? 13.41;
+    if (cfg.tariff_profile) els.cfgTariffProfile.value = cfg.tariff_profile;
+    els.cfgTariffRate.value = cfg.tariff_per_kwh ?? 0.28;
+    els.cfgExportRate.value = cfg.export_tariff_per_kwh ?? 0.08;
+    els.cfgStandingCharge.value = cfg.standing_charge_per_day ?? 0.45;
+    els.cfgPvDampening.value = cfg.pv_dampening ?? 1.0;
+    els.cfgCurrency.value = cfg.currency || "USD";
+    els.cfgConformal.checked = Boolean(cfg.conformal_calibrate);
+  }
+
+  async function openSettingsModal() {
+    els.settingsStatus.hidden = true;
+    els.connTestResults.hidden = true;
+    els.settingsDialog.showModal();
+    try {
+      const cfg = await fetchJson("/api/settings");
+      populateSettingsForm(cfg);
+    } catch (err) {
+      showBanner(`Failed to load settings: ${err.message}`, true, els.settingsStatus);
+    }
+  }
+
+  async function testConnections() {
+    els.testConnectionsBtn.disabled = true;
+    els.connTestResults.hidden = false;
+    els.connTestResults.textContent = "Testing endpoints...";
+    try {
+      const result = await fetchJson("/api/connections/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ha_url: els.cfgHaUrl.value.trim() || null,
+          ha_token: els.cfgHaToken.value.trim() || null,
+          emhass_url: els.cfgEmhassUrl.value.trim() || null,
+          ollama_url: els.cfgOllamaUrl.value.trim() || null,
+          test_open_meteo: true,
+        }),
+      });
+      els.connTestResults.replaceChildren();
+      for (const target of result.targets || []) {
+        const chip = document.createElement("span");
+        chip.className = `conn-chip ${target.ok ? "is-ok" : "is-err"}`;
+        const lat = target.latency_ms !== null && target.latency_ms !== undefined
+          ? ` (${Number(target.latency_ms).toFixed(0)}ms)`
+          : "";
+        chip.textContent = `${target.name}: ${target.status}${lat}`;
+        if (target.detail) {
+          chip.title = target.detail;
+        }
+        els.connTestResults.appendChild(chip);
+      }
+    } catch (err) {
+      els.connTestResults.textContent = `Connection test failed: ${err.message}`;
+    } finally {
+      els.testConnectionsBtn.disabled = false;
+    }
+  }
+
+  async function saveSettings(event) {
+    event.preventDefault();
+    els.settingsStatus.hidden = true;
+    const themeChoice = els.cfgTheme.value;
+    applyThemePreference(themeChoice);
+
+    const payload = {
+      model_id: els.cfgModelId.value,
+      device: els.cfgDevice.value,
+      ha_url: els.cfgHaUrl.value.trim(),
+      ha_token: els.cfgHaToken.value.trim(),
+      ha_tariff_entity: els.cfgHaTariffEntity.value.trim(),
+      emhass_url: els.cfgEmhassUrl.value.trim(),
+      ollama_url: els.cfgOllamaUrl.value.trim(),
+      ollama_model: els.cfgOllamaModel.value.trim() || "llama3.2",
+      open_meteo_lat: Number(els.cfgLat.value),
+      open_meteo_lon: Number(els.cfgLon.value),
+      tariff_profile: els.cfgTariffProfile.value,
+      tariff_per_kwh: Number(els.cfgTariffRate.value),
+      export_tariff_per_kwh: Number(els.cfgExportRate.value),
+      standing_charge_per_day: Number(els.cfgStandingCharge.value),
+      pv_dampening: Number(els.cfgPvDampening.value),
+      currency: els.cfgCurrency.value.trim().toUpperCase() || "USD",
+      conformal_calibrate: els.cfgConformal.checked,
+    };
+
+    try {
+      const updated = await fetchJson("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      els.modelSelect.value = updated.model_id || payload.model_id;
+      els.tariffProfileSelect.value = updated.tariff_profile || payload.tariff_profile;
+      els.tariffInput.value = updated.tariff_per_kwh ?? payload.tariff_per_kwh;
+      els.pvDampeningInput.value = updated.pv_dampening ?? payload.pv_dampening;
+      els.pvDampeningOut.textContent = `${Number(els.pvDampeningInput.value).toFixed(2)}x`;
+      els.conformalCheckbox.checked = Boolean(updated.conformal_calibrate);
+      state.exportTariffPerKwh = updated.export_tariff_per_kwh ?? payload.export_tariff_per_kwh;
+      state.standingChargePerDay = updated.standing_charge_per_day ?? payload.standing_charge_per_day;
+
+      els.settingsDialog.close();
+      const health = await fetchJson("/api/health");
+      renderHealth(health);
+      showBanner("Settings saved.");
+    } catch (err) {
+      showBanner(`Save failed: ${err.message}`, true, els.settingsStatus);
+    }
+  }
+
+  async function loadHaSnippet() {
+    try {
+      const entityId = els.entityInput.value.trim() || "sensor.home_power";
+      const workerUrl = window.location.origin;
+      const data = await fetchJson(`/api/ha-snippet?worker_url=${encodeURIComponent(workerUrl)}&entity_id=${encodeURIComponent(entityId)}`);
+      els.haYamlView.textContent = data.yaml || "# No YAML returned";
+      state.haYamlLoaded = true;
+    } catch (err) {
+      els.haYamlView.textContent = `# Failed to load HA snippet: ${err.message}`;
+    }
   }
 
   async function refreshCalibration() {
@@ -725,26 +1608,79 @@
   async function runForecast() {
     setLoading(true);
     try {
+      const sourceMode = els.sourceSelect.value;
       const body = {
         entity_id: els.entityInput.value.trim() || "sensor.home_power",
         horizon_hours: Number(els.horizonSelect.value) || 48,
+        step_minutes: Number(els.resolutionSelect.value) || 60,
+        model_id: els.modelSelect.value || null,
         scenario_text: els.scenarioInput.value.trim(),
+        tariff_profile: els.tariffProfileSelect.value || "tou_peak_offpeak",
         tariff_per_kwh: Number(els.tariffInput.value) || 0.28,
-        use_demo: els.sourceSelect.value === "true",
+        export_tariff_per_kwh: state.exportTariffPerKwh,
+        standing_charge_per_day: state.standingChargePerDay,
+        pv_dampening: Number(els.pvDampeningInput.value) || 1.0,
+        conformal_calibrate: els.conformalCheckbox.checked,
+        use_demo: sourceMode === "demo",
+        csv_upload_id: sourceMode === "csv" ? state.csvUploadId : null,
       };
+      if (sourceMode === "csv" && !state.csvUploadId) {
+        throw new Error("Please upload a CSV file before running with Uploaded CSV source.");
+      }
+
       const data = await fetchJson("/api/forecast", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       renderForecast(data);
-      await refreshCalibration();
+      await Promise.allSettled([refreshCalibration(), loadHaSnippet()]);
       showBanner(`Forecast completed in ${Number(data.inference_seconds).toFixed(2)}s on ${data.device}.`);
     } catch (err) {
       showBanner(`Forecast error: ${err.message}`, true);
     } finally {
       setLoading(false);
     }
+  }
+
+  async function downloadCsvExport() {
+    if (!state.forecast) return;
+    try {
+      const res = await fetch("/api/export/csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(state.forecast),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `chronoscast-${state.forecast.horizon_hours}h-forecast.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showBanner("Downloaded CSV forecast export.");
+    } catch (err) {
+      showBanner(`CSV export failed: ${err.message}`, true);
+    }
+  }
+
+  function downloadJsonExport() {
+    if (!state.forecast) return;
+    const blob = new Blob([JSON.stringify(state.forecast, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `chronoscast-${state.forecast.horizon_hours}h-forecast.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showBanner("Downloaded JSON forecast export.");
   }
 
   function setupTabs() {
@@ -758,6 +1694,9 @@
         if (panel) {
           panel.hidden = !selected;
         }
+      }
+      if (nextTab.id === "tab-ha-yaml" && !state.haYamlLoaded) {
+        loadHaSnippet();
       }
     }
 
@@ -779,7 +1718,80 @@
     }
   }
 
+  function setupTableSorting() {
+    const sortButtons = Array.from(document.querySelectorAll(".sort-btn[data-sort-key]"));
+    for (const btn of sortButtons) {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.sortKey;
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.sortKey = key;
+          state.sortDir = "asc";
+        }
+        for (const other of sortButtons) {
+          const th = other.closest("th");
+          if (!th) continue;
+          if (other === btn) {
+            th.setAttribute("aria-sort", state.sortDir === "asc" ? "ascending" : "descending");
+          } else {
+            th.setAttribute("aria-sort", "none");
+          }
+        }
+        renderForecastTable();
+      });
+    }
+
+    els.tableFilterInput.addEventListener("input", () => {
+      state.tableFilter = els.tableFilterInput.value;
+      renderForecastTable();
+    });
+  }
+
+  function setupDialogDismiss() {
+    els.settingsOpenBtn.addEventListener("click", openSettingsModal);
+    els.settingsCloseBtn.addEventListener("click", () => els.settingsDialog.close());
+    els.settingsCancelBtn.addEventListener("click", () => els.settingsDialog.close());
+
+    els.settingsDialog.addEventListener("close", () => {
+      els.settingsDialog.returnValue = "";
+    });
+
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e, dialog) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      els.settingsDialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e, els.settingsDialog);
+      });
+      els.settingsDialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e, els.settingsDialog)) {
+          els.settingsDialog.close();
+        }
+      });
+    }
+
+    els.cfgTheme.addEventListener("change", () => {
+      applyThemePreference(els.cfgTheme.value);
+    });
+    els.testConnectionsBtn.addEventListener("click", testConnections);
+    els.settingsForm.addEventListener("submit", saveSettings);
+  }
+
   function bindEvents() {
+    els.themeToggleBtn.addEventListener("click", toggleThemeTwoState);
+    darkMediaQuery.addEventListener("change", updateThemeButtonState);
+    window.addEventListener("storage", (e) => {
+      if (e.key === "color-scheme") {
+        if (els.metaColorScheme) {
+          els.metaColorScheme.content = getStoredScheme() || "light dark";
+        }
+        updateThemeButtonState();
+      }
+    });
+
     els.form.addEventListener("submit", (event) => {
       event.preventDefault();
       runForecast();
@@ -792,22 +1804,69 @@
       });
     }
 
-    els.toggleBaseline.addEventListener("change", () => {
+    els.saveScenarioBtn.addEventListener("click", saveCurrentScenario);
+
+    els.pvDampeningInput.addEventListener("input", () => {
+      els.pvDampeningOut.textContent = `${Number(els.pvDampeningInput.value).toFixed(2)}x`;
+    });
+
+    /* CSV Upload */
+    els.csvFileInput.addEventListener("change", () => {
+      const file = els.csvFileInput.files?.[0];
+      if (file) uploadCsvFile(file);
+    });
+    els.csvDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      els.csvDropzone.classList.add("is-dragover");
+    });
+    els.csvDropzone.addEventListener("dragleave", () => {
+      els.csvDropzone.classList.remove("is-dragover");
+    });
+    els.csvDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      els.csvDropzone.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) uploadCsvFile(file);
+    });
+
+    /* Chart toggles */
+    const chartToggleHandler = () => {
       state.showBaseline = els.toggleBaseline.checked;
-      if (state.forecast) renderChart(state.forecast);
-    });
-
-    els.togglePv.addEventListener("change", () => {
       state.showPv = els.togglePv.checked;
+      state.showNet = els.toggleNet.checked;
+      state.showTariff = els.toggleTariff.checked;
+      state.showEvents = els.toggleEvents.checked;
       if (state.forecast) renderChart(state.forecast);
-    });
+    };
+    for (const toggle of [els.toggleBaseline, els.togglePv, els.toggleNet, els.toggleTariff, els.toggleEvents]) {
+      toggle.addEventListener("change", chartToggleHandler);
+    }
 
-    els.chartSvg.addEventListener("pointermove", (event) => {
-      updateTooltipFromClientX(event.clientX);
-    });
+    /* Pointer, touch, and keyboard chart inspection */
+    els.chartSvg.addEventListener("pointermove", (event) => updateTooltipFromClientX(event.clientX));
+    els.chartSvg.addEventListener("pointerdown", (event) => updateTooltipFromClientX(event.clientX));
     els.chartSvg.addEventListener("pointerleave", hideTooltip);
+    els.chartSvg.addEventListener("blur", hideTooltip);
+    els.chartSvg.addEventListener("keydown", (event) => {
+      if (state.chartPoints.length === 0) return;
+      let next = state.activeChartIdx < 0 ? 0 : state.activeChartIdx;
+      if (event.key === "ArrowRight") next = Math.min(state.chartPoints.length - 1, next + 1);
+      else if (event.key === "ArrowLeft") next = Math.max(0, next - 1);
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = state.chartPoints.length - 1;
+      else if (event.key === "Escape") {
+        hideTooltip();
+        return;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      showTooltipAtIndex(next);
+    });
 
     els.refreshCalBtn.addEventListener("click", refreshCalibration);
+    els.downloadJsonBtn.addEventListener("click", downloadJsonExport);
+    els.downloadCsvBtn.addEventListener("click", downloadCsvExport);
 
     for (const btn of document.querySelectorAll(".copy-btn")) {
       btn.addEventListener("click", async () => {
@@ -815,7 +1874,7 @@
         if (!target) return;
         try {
           await navigator.clipboard.writeText(target.textContent);
-          showBanner("Copied JSON payload to clipboard.");
+          showBanner("Copied payload to clipboard.");
         } catch (err) {
           showBanner(`Clipboard copy failed: ${err.message}`, true);
         }
@@ -864,19 +1923,44 @@
   }
 
   async function init() {
+    updateThemeButtonState();
     setupTabs();
+    setupTableSorting();
+    setupDialogDismiss();
     bindEvents();
 
-    const [healthRes, demoRes, calRes] = await Promise.allSettled([
+    const [healthRes, demoRes, calRes, scenRes, settingsRes] = await Promise.allSettled([
       fetchJson("/api/health"),
       fetchJson("/api/demo"),
       fetchJson("/api/calibration"),
+      fetchJson("/api/scenarios"),
+      fetchJson("/api/settings"),
     ]);
 
     if (healthRes.status === "fulfilled") {
       renderHealth(healthRes.value);
     } else {
       renderHealth(null);
+    }
+
+    if (settingsRes.status === "fulfilled") {
+      const cfg = settingsRes.value;
+      if (cfg.model_id) els.modelSelect.value = cfg.model_id;
+      if (cfg.tariff_profile) els.tariffProfileSelect.value = cfg.tariff_profile;
+      if (cfg.tariff_per_kwh !== undefined) els.tariffInput.value = cfg.tariff_per_kwh;
+      if (cfg.pv_dampening !== undefined) {
+        els.pvDampeningInput.value = cfg.pv_dampening;
+        els.pvDampeningOut.textContent = `${Number(cfg.pv_dampening).toFixed(2)}x`;
+      }
+      els.conformalCheckbox.checked = Boolean(cfg.conformal_calibrate);
+      if (cfg.export_tariff_per_kwh !== undefined) state.exportTariffPerKwh = Number(cfg.export_tariff_per_kwh);
+      if (cfg.standing_charge_per_day !== undefined) state.standingChargePerDay = Number(cfg.standing_charge_per_day);
+      populateSettingsForm(cfg);
+    }
+
+    if (scenRes.status === "fulfilled") {
+      const list = Array.isArray(scenRes.value) ? scenRes.value : (scenRes.value.scenarios || []);
+      renderSavedScenarios(list);
     }
 
     if (calRes.status === "fulfilled") {
@@ -886,6 +1970,7 @@
 
     if (demoRes.status === "fulfilled") {
       renderForecast(demoRes.value);
+      loadHaSnippet();
     } else {
       showBanner(`Initial demo load failed: ${demoRes.reason?.message || "unknown error"}`, true);
     }

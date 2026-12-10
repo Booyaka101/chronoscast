@@ -72,14 +72,21 @@ def _run_model_eval(
         series_id="demo.household",
         horizon_hours=horizon_hours,
     )
+    cov50_vals = [
+        (pt.p25 <= act.value <= pt.p75)
+        for pt, act in zip(baseline_pts, actuals)
+        if pt.p25 is not None and pt.p75 is not None
+    ]
+    cov50 = float(np.mean(cov50_vals)) if cov50_vals else 0.0
     mean_delta_kw = float(np.mean([s.p50 - b.p50 for b, s in zip(baseline_pts, steered_pts)]))
     return {
         "model_id": res["model_id"],
         "device": res["device"],
         "load_s": round(load_s, 3),
         "infer_s": round(float(res["inference_seconds"]), 3),
-        "peak_vram_mb": peak_vram_mb,
+        "peak_vram_mb": res.get("vram_mb") if res.get("vram_mb") is not None else peak_vram_mb,
         "metrics": metrics,
+        "cov50": cov50,
         "statements": res["statements"],
         "mean_delta_kw": round(mean_delta_kw, 4),
     }
@@ -88,7 +95,7 @@ def _run_model_eval(
 def main() -> None:
     total_days = 21
     horizon_hours = 48
-    end_time = datetime(2026, 6, 15, 23, 0, tzinfo=timezone.utc)
+    end_time = datetime(2026, 6, 14, 23, 0, tzinfo=timezone.utc)
 
     demo = generate_demo_household_df(days=total_days, step_minutes=60, include_pv=True, end_time=end_time)
     full_series = pd.DataFrame({"timestamp": demo["timestamp"], "value": demo["load_kw"]})
@@ -143,7 +150,7 @@ def main() -> None:
             f"load={unsteered['load_s']}s, infer={unsteered['infer_s']}s, "
             f"peak_vram={unsteered['peak_vram_mb']} MB, "
             f"MAE={m.mae:.4f}, RMSE={m.rmse:.4f}, "
-            f"cov80={m.p10_p90_coverage:.2%}, skill={m.skill_score:.4f}"
+            f"cov50={unsteered['cov50']:.2%}, cov80={m.p10_p90_coverage:.2%}, skill={m.skill_score:.4f}"
         )
 
         steered = _run_model_eval(
@@ -154,16 +161,16 @@ def main() -> None:
             actuals=actuals,
             history_pts=history_pts,
             horizon_hours=horizon_hours,
-            scenario_text="Hosting 4 guests for 24h starting tomorrow",
+            scenario_text="Hosting 6 guests Sat-Sun + EV charging Saturday night",
         )
         stmts = steered["statements"]
         print(
-            f"  + guest steered ({len(stmts)} statement): "
+            f"  + guest+EV steered ({len(stmts)} statements): "
             f"infer={steered['infer_s']}s, peak_vram={steered['peak_vram_mb']} MB, "
             f"mean_delta={steered['mean_delta_kw']:+.4f} kW"
         )
         for st in stmts:
-            print(f"    [{st.type}] episodes={st.episodes} -> {st.sentence}")
+            print(f"    [{st.type}] {st.label} episodes={st.episodes} -> {st.sentence}")
 
 
 if __name__ == "__main__":

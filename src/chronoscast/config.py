@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Settings(BaseModel):
-    """Runtime settings loaded from an optional JSON config file and environment variables."""
+    """Runtime settings loaded from an optional JSON config file, persisted settings.json, and env vars."""
 
     ha_url: str = ""
     ha_token: str = ""
@@ -27,9 +27,22 @@ class Settings(BaseModel):
     ollama_model: str = "llama3.2"
     data_dir: Path = Path("data")
     tariff_per_kwh: float = 0.28
+    tariff_profile: str = "tou_peak_offpeak"
+    export_tariff_per_kwh: float = 0.08
+    standing_charge_per_day: float = 0.45
+    pv_dampening: float = 1.0
+    conformal_calibrate: bool = False
+    ha_tariff_entity: str = ""
     currency: str = "USD"
     publish_interval_minutes: int = 30
     calendar_entities: list[str] = Field(default_factory=list)
+
+    @field_validator("port")
+    @classmethod
+    def _reject_reserved_port(cls, value: int) -> int:
+        if value == 8787:
+            raise ValueError("Port 8787 is reserved and not allowed; use 8790.")
+        return value
 
 
 _ENV_ALIASES: dict[str, tuple[str, ...]] = {
@@ -47,6 +60,12 @@ _ENV_ALIASES: dict[str, tuple[str, ...]] = {
     "ollama_model": ("CHRONOSCAST_OLLAMA_MODEL",),
     "data_dir": ("CHRONOSCAST_DATA_DIR",),
     "tariff_per_kwh": ("CHRONOSCAST_TARIFF_PER_KWH",),
+    "tariff_profile": ("CHRONOSCAST_TARIFF_PROFILE",),
+    "export_tariff_per_kwh": ("CHRONOSCAST_EXPORT_TARIFF_PER_KWH",),
+    "standing_charge_per_day": ("CHRONOSCAST_STANDING_CHARGE_PER_DAY",),
+    "pv_dampening": ("CHRONOSCAST_PV_DAMPENING",),
+    "conformal_calibrate": ("CHRONOSCAST_CONFORMAL_CALIBRATE",),
+    "ha_tariff_entity": ("CHRONOSCAST_HA_TARIFF_ENTITY",),
     "currency": ("CHRONOSCAST_CURRENCY",),
     "publish_interval_minutes": ("CHRONOSCAST_PUBLISH_INTERVAL_MINUTES",),
     "calendar_entities": ("CHRONOSCAST_CALENDAR_ENTITIES",),
@@ -81,9 +100,36 @@ def _load_config_file() -> dict[str, Any]:
     return {}
 
 
+def _load_persisted_settings(data_dir: Path) -> dict[str, Any]:
+    path = data_dir / "settings.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_settings(settings: Settings) -> Path:
+    """Persist runtime settings to data_dir / 'settings.json', rejecting port 8787."""
+    if settings.port == 8787:
+        raise ValueError("Port 8787 is reserved and not allowed; use 8790.")
+    data_dir = Path(settings.data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    target = data_dir / "settings.json"
+    payload = settings.model_dump(mode="json")
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target
+
+
 def load_settings() -> Settings:
-    """Build Settings from optional config file and environment variables without caching."""
+    """Build Settings from config file, persisted settings.json, and environment variables."""
     values: dict[str, Any] = _load_config_file()
+    raw_data_dir = os.environ.get("CHRONOSCAST_DATA_DIR") or values.get("data_dir") or "data"
+    persisted = _load_persisted_settings(Path(raw_data_dir))
+    values.update(persisted)
+
     for field_name, env_names in _ENV_ALIASES.items():
         for env_name in env_names:
             raw = os.environ.get(env_name)
@@ -100,6 +146,6 @@ def load_settings() -> Settings:
 
 
 def get_settings(*, refresh: bool = False) -> Settings:
-    """Return process settings, reading CHRONOSCAST_* and standard HA/EMHASS/Ollama env vars."""
+    """Return process settings, reading persisted settings.json and CHRONOSCAST_* env vars."""
     _ = refresh
     return load_settings()

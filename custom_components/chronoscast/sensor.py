@@ -72,6 +72,34 @@ class _BaseChronosCastForecastSensor(
         p10_values = [
             {"time": p["time"], "value": round(float(p["p10"]), 4)} for p in points
         ]
+        p25_values = [
+            {
+                "time": p["time"],
+                "value": round(
+                    float(
+                        p["p25"]
+                        if p.get("p25") is not None
+                        else (float(p["p10"]) + float(p["p50"])) / 2.0
+                    ),
+                    4,
+                ),
+            }
+            for p in points
+        ]
+        p75_values = [
+            {
+                "time": p["time"],
+                "value": round(
+                    float(
+                        p["p75"]
+                        if p.get("p75") is not None
+                        else (float(p["p50"]) + float(p["p90"])) / 2.0
+                    ),
+                    4,
+                ),
+            }
+            for p in points
+        ]
         p90_values = [
             {"time": p["time"], "value": round(float(p["p90"]), 4)} for p in points
         ]
@@ -81,6 +109,8 @@ class _BaseChronosCastForecastSensor(
             "last_forecast_update": updated,
             "forecast": forecast_items,
             "p10": p10_values,
+            "p25": p25_values,
+            "p75": p75_values,
             "p90": p90_values,
             "attribution": self._attribution(),
         }
@@ -115,15 +145,38 @@ class ChronosCastLoadForecastSensor(_BaseChronosCastForecastSensor):
         data = self.coordinator.data or {}
         hafo = data.get("hafo_payload") or {}
         attrs = dict(hafo.get("attributes") or {})
+        points = data.get("steered") or []
         if {"source_entity", "last_forecast_update", "forecast", "p10", "p90"} <= attrs.keys():
             attrs.setdefault("attribution", self._attribution())
-            return attrs
+            if "p25" not in attrs or "p75" not in attrs:
+                fallback = self._series_to_hafo_attributes(
+                    source_entity=self.coordinator.entity_id_target,
+                    points=points,
+                    last_update=attrs.get("last_forecast_update"),
+                )
+                attrs.setdefault("p25", fallback["p25"])
+                attrs.setdefault("p75", fallback["p75"])
+        else:
+            attrs = self._series_to_hafo_attributes(
+                source_entity=self.coordinator.entity_id_target,
+                points=points,
+            )
 
-        points = data.get("steered") or []
-        return self._series_to_hafo_attributes(
-            source_entity=self.coordinator.entity_id_target,
-            points=points,
-        )
+        tariff = data.get("tariff") or attrs.get("tariff_summary")
+        if isinstance(tariff, dict):
+            attrs["current_rate"] = tariff.get("current_rate")
+            attrs["current_tier"] = tariff.get("current_tier")
+            attrs["plunge_pricing"] = tariff.get("plunge_pricing")
+            cheap_window = tariff.get("next_cheap_window")
+            if isinstance(cheap_window, dict):
+                attrs["next_cheap_window"] = cheap_window
+                attrs["cheapest_charge_window_start"] = cheap_window.get("start_time")
+                attrs["cheapest_charge_window_end"] = cheap_window.get("end_time")
+                attrs["cheapest_charge_window_avg_rate"] = cheap_window.get("avg_rate")
+                attrs["cheapest_charge_window_estimated_cost"] = cheap_window.get(
+                    "estimated_cost"
+                )
+        return attrs
 
 
 class ChronosCastSolarForecastSensor(_BaseChronosCastForecastSensor):

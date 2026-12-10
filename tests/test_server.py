@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 import chronoscast.server as server_mod
+from chronoscast.calibration import CalibrationStore
 from chronoscast.config import Settings
-from chronoscast.models import WeatherSummary
+from chronoscast.models import ForecastPoint, SeriesPoint, WeatherSummary
 
 
 @pytest.fixture
@@ -53,9 +57,13 @@ def test_health_and_dashboard_html(test_client: TestClient) -> None:
     assert health_resp.status_code == 200
     health = health_resp.json()
     assert health["status"] == "ok"
+    assert health["version"] == "1.0.0"
     assert health["model_id"] == "amazon/chronos-3-tiny"
     assert health["device"] == "cpu"
     assert health["port"] == 8790
+    assert health["tariff_profile"] == "tou_peak_offpeak"
+    assert "amazon/chronos-3-base" in health["available_models"]
+    assert "amazon/chronos-3-tiny" in health["available_models"]
 
     html_resp = test_client.get("/")
     assert html_resp.status_code == 200
@@ -119,3 +127,267 @@ def test_forecast_baseline_and_steered_and_calibration(test_client: TestClient) 
     cal_data = cal_resp.json()
     assert "runs" in cal_data
     assert len(cal_data["runs"]) >= 1
+    assert "hourly_profile" in cal_data
+    assert len(cal_data["hourly_profile"]) == 24
+
+
+def test_scenarios_crud_endpoints(test_client: TestClient) -> None:
+    initial_resp = test_client.get("/api/scenarios")
+    assert initial_resp.status_code == 200
+    initial = initial_resp.json()
+    assert len(initial) == 4
+
+    create_resp = test_client.post(
+        "/api/scenarios",
+        json={
+            "name": "Winter Heat Pump",
+            "scenario_text": "Cold snap heat pump boost tomorrow morning",
+            "category": "heating",
+            "pinned": True,
+        },
+    )
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["name"] == "Winter Heat Pump"
+    assert created["pinned"] is True
+    scenario_id = created["id"]
+
+    after_create = test_client.get("/api/scenarios").json()
+    assert len(after_create) == 5
+    assert any(item["id"] == scenario_id for item in after_create)
+
+    del_resp = test_client.delete(f"/api/scenarios/{scenario_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["status"] == "deleted"
+
+    missing_resp = test_client.delete(f"/api/scenarios/{scenario_id}")
+    assert missing_resp.status_code == 404
+
+
+def test_settings_get_put_and_port_8787_rejection(
+    test_client: TestClient, tmp_path: Path
+) -> None:
+    get_resp = test_client.get("/api/settings")
+    assert get_resp.status_code == 200
+    initial = get_resp.json()
+    assert initial["port"] == 8790
+
+    bad_resp = test_client.put("/api/settings", json={"port": 8787})
+    assert bad_resp.status_code == 400
+    assert "8787" in bad_resp.json()["detail"]
+
+    put_resp = test_client.put(
+        "/api/settings",
+        json={
+            "tariff_profile": "dynamic_spot",
+            "pv_dampening": 0.75,
+            "conformal_calibrate": True,
+            "currency": "EUR",
+        },
+    )
+    assert put_resp.status_code == 200
+    updated = put_resp.json()
+    assert updated["tariff_profile"] == "dynamic_spot"
+    assert updated["pv_dampening"] == pytest.approx(0.75)
+    assert updated["conformal_calibrate"] is True
+    assert updated["currency"] == "EUR"
+    assert (tmp_path / "settings.json").is_file()
+
+    health_after = test_client.get("/api/health").json()
+    assert health_after["tariff_profile"] == "dynamic_spot"
+
+
+def test_upload_csv_and_tariff_enriched_forecast_and_export_csv(
+    test_client: TestClient, sample_csv_path: Path
+) -> None:
+    csv_bytes = sample_csv_path.read_bytes()
+
+    # JSON upload
+    json_upload = test_client.post(
+        "/api/upload-csv",
+        json={"filename": "sample_household.csv", "content": csv_bytes.decode("utf-8")},
+    )
+    assert json_upload.status_code == 200
+    up_meta = json_upload.json()
+    assert up_meta["rows"] == 96
+    assert up_meta["mean_kw"] > 0.0
+    assert up_meta["peak_kw"] >= up_meta["mean_kw"]
+    upload_id = up_meta["upload_id"]
+
+    # Multipart upload
+    mp_upload = test_client.post(
+        "/api/upload-csv",
+        files={"file": ("sample_household.csv", csv_bytes, "text/csv")},
+        data={"step_minutes": "60"},
+    )
+    assert mp_upload.status_code == 200
+    assert mp_upload.json()["rows"] == 96
+
+    # Tariff-enriched forecast using uploaded CSV + dynamic_spot + pv_dampening + conformal
+    fc_resp = test_client.post(
+        "/api/forecast",
+        json={
+            "entity_id": "sensor.home_power",
+            "pv_entity_id": "sensor.solar_power",
+            "horizon_hours": 48,
+            "step_minutes": 60,
+            "scenario_text": "Hosting 6 guests tomorrow + EV charging overnight",
+            "tariff_profile": "dynamic_spot",
+            "tariff_per_kwh": 0.30,
+            "export_tariff_per_kwh": 0.08,
+            "standing_charge_per_day": 0.45,
+            "pv_dampening": 0.65,
+            "conformal_calibrate": True,
+            "csv_upload_id": upload_id,
+            "use_demo": True,
+        },
+    )
+    assert fc_resp.status_code == 200
+    fc = fc_resp.json()
+    assert fc["pv_dampening"] == pytest.approx(0.65)
+    assert isinstance(fc["conformal_applied"], bool)
+    assert len(fc["statements"]) == 2
+    assert fc["tariff"] is not None
+    assert fc["tariff"]["profile"] == "dynamic_spot"
+    assert fc["tariff"]["plunge_pricing"] is True
+    assert len(fc["tariff"]["slots"]) == 48
+    assert fc["tariff"]["next_cheap_window"] is not None
+    assert len(fc["emhass_payload"]["load_cost_forecast"]) == 48
+    assert len(fc["emhass_payload"]["prod_price_forecast"]) == 48
+    assert len(fc["hafo_payload"]["attributes"]["p25"]) == 48
+    assert len(fc["hafo_payload"]["attributes"]["p75"]) == 48
+    assert "tariff_summary" in fc["hafo_payload"]["attributes"]
+    for pt in fc["steered"]:
+        assert 0.0 <= pt["p10"] <= pt["p25"] <= pt["p50"] <= pt["p75"] <= pt["p90"]
+
+    # CSV export from ForecastResponse payload
+    export_resp = test_client.post("/api/export/csv", json=fc)
+    assert export_resp.status_code == 200
+    assert "text/csv" in export_resp.headers["content-type"]
+    lines = export_resp.text.strip().splitlines()
+    assert lines[0] == (
+        "timestamp,baseline_kw,p10_kw,p25_kw,p50_kw,p75_kw,p90_kw,pv_kw,net_grid_kw,import_rate,tier"
+    )
+    assert len(lines) == 49
+
+
+def test_forecast_conformal_calibrate_applies_positive_margin(
+    test_client: TestClient, tmp_path: Path
+) -> None:
+    store = CalibrationStore(tmp_path / "calibration.db")
+    base_ts = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+    hist = [
+        SeriesPoint(time=base_ts + timedelta(hours=i), value=1.0)
+        for i in range(48)
+    ]
+    preds = [
+        ForecastPoint(
+            time=(base_ts + timedelta(hours=48 + i)).isoformat(),
+            p10=0.9,
+            p25=0.95,
+            p50=1.0,
+            p75=1.05,
+            p90=1.1,
+        )
+        for i in range(4)
+    ]
+    actuals = [
+        SeriesPoint(time=base_ts + timedelta(hours=48 + i), value=1.5)
+        for i in range(4)
+    ]
+    run_id = store.record_run(
+        entity_id="sensor.conformal_test",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=4,
+        forecast=preds,
+        history=hist,
+    )
+    store.score_against_actuals(run_id, actuals=actuals)
+    assert store.compute_conformal_margin("sensor.conformal_test") > 0.0
+
+    uncal = test_client.post(
+        "/api/forecast",
+        json={
+            "entity_id": "sensor.conformal_test",
+            "pv_entity_id": None,
+            "horizon_hours": 24,
+            "step_minutes": 60,
+            "conformal_calibrate": False,
+            "use_demo": True,
+        },
+    ).json()
+    cal = test_client.post(
+        "/api/forecast",
+        json={
+            "entity_id": "sensor.conformal_test",
+            "pv_entity_id": None,
+            "horizon_hours": 24,
+            "step_minutes": 60,
+            "conformal_calibrate": True,
+            "use_demo": True,
+        },
+    ).json()
+    assert uncal["conformal_applied"] is False
+    assert cal["conformal_applied"] is True
+    assert any(c["p90"] > u["p90"] for c, u in zip(cal["steered"], uncal["steered"]))
+
+
+def test_ha_snippet_and_connections_test_endpoints(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snippet_resp = test_client.get(
+        "/api/ha-snippet",
+        params={
+            "worker_url": "http://127.0.0.1:8790",
+            "entity_id": "sensor.home_power",
+            "emhass_url": "http://127.0.0.1:5000",
+        },
+    )
+    assert snippet_resp.status_code == 200
+    yaml_text = snippet_resp.json()["yaml"]
+    assert "rest_command:" in yaml_text
+    assert "http://127.0.0.1:8790/api/forecast" in yaml_text
+    assert "http://127.0.0.1:5000/action/naive-mpc-optim" in yaml_text
+
+    class _FakeResp:
+        def __init__(self, status_code: int) -> None:
+            self.status_code = status_code
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _ = (args, kwargs)
+
+        def __enter__(self) -> "_FakeClient":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def get(self, url: str, headers=None, params=None) -> _FakeResp:
+            _ = (headers, params)
+            if "11434" in url:
+                raise httpx.ConnectError("Connection refused")
+            return _FakeResp(200)
+
+    monkeypatch.setattr(server_mod.httpx, "Client", _FakeClient)
+
+    conn_resp = test_client.post(
+        "/api/connections/test",
+        json={
+            "ha_url": "http://127.0.0.1:8123",
+            "ha_token": "tok",
+            "emhass_url": "",
+            "ollama_url": "http://127.0.0.1:11434",
+            "test_open_meteo": True,
+        },
+    )
+    assert conn_resp.status_code == 200
+    targets = {t["name"]: t for t in conn_resp.json()["targets"]}
+    assert set(targets.keys()) == {"home_assistant", "emhass", "open_meteo", "ollama"}
+    assert targets["home_assistant"]["ok"] is True
+    assert targets["home_assistant"]["status"] == "connected"
+    assert targets["emhass"]["ok"] is False
+    assert targets["emhass"]["status"] == "not_configured"
+    assert targets["open_meteo"]["ok"] is True
+    assert targets["ollama"]["ok"] is False
+    assert targets["ollama"]["status"] == "unreachable"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -218,6 +219,150 @@ def load_ha_rest(
     return resample_series_df(raw_df, step_minutes=step_minutes)
 
 
+_TS_COLUMN_CANDIDATES: tuple[str, ...] = (
+    "timestamp",
+    "time",
+    "datetime",
+    "date_time",
+    "date",
+    "ts",
+    "ds",
+    "last_changed",
+    "last_updated",
+    "last_changed_ts",
+    "last_updated_ts",
+    "created_at",
+    "start_time",
+    "period_end",
+)
+
+_VALUE_COLUMN_CANDIDATES: tuple[str, ...] = (
+    "value",
+    "val",
+    "load_kw",
+    "load",
+    "power_kw",
+    "power",
+    "kw",
+    "watts",
+    "watt",
+    "w",
+    "y",
+    "target",
+    "consumption",
+    "usage",
+    "pv_kw",
+    "pv",
+    "solar",
+    "state",
+)
+
+
+def _detect_csv_columns(df: pd.DataFrame) -> tuple[str, str]:
+    """Detect timestamp and numeric value columns from standard, HA, or arbitrary CSV exports."""
+    lower_to_orig: dict[str, str] = {}
+    for col in df.columns:
+        key = str(col).strip().lower()
+        if key not in lower_to_orig:
+            lower_to_orig[key] = str(col)
+
+    ts_col: str | None = next((lower_to_orig[c] for c in _TS_COLUMN_CANDIDATES if c in lower_to_orig), None)
+    val_col: str | None = next((lower_to_orig[c] for c in _VALUE_COLUMN_CANDIDATES if c in lower_to_orig), None)
+
+    if ts_col is None:
+        for orig in df.columns:
+            col_name = str(orig)
+            if col_name == val_col or col_name.strip().lower() in {"entity_id", "id", "item_id", "state"}:
+                continue
+            series = df[col_name]
+            if pd.api.types.is_numeric_dtype(series):
+                continue
+            non_null = series.dropna()
+            if non_null.empty:
+                continue
+            parsed = pd.to_datetime(non_null, utc=True, format="mixed", errors="coerce")
+            if parsed.notna().sum() >= max(1, int(len(non_null) * 0.5)):
+                ts_col = col_name
+                break
+
+    if val_col is None:
+        skip_names = {"entity_id", "id", "item_id", "unit", "units", "attributes"}
+        for orig in df.columns:
+            col_name = str(orig)
+            if col_name == ts_col or col_name.strip().lower() in skip_names:
+                continue
+            non_null = df[col_name].dropna()
+            if non_null.empty:
+                continue
+            cleaned = non_null.astype(str).str.strip()
+            valid_mask = ~cleaned.str.lower().isin(_IGNORED_STATES)
+            if not valid_mask.any():
+                continue
+            numeric = pd.to_numeric(cleaned[valid_mask], errors="coerce")
+            if numeric.notna().sum() >= max(1, int(valid_mask.sum() * 0.5)):
+                val_col = col_name
+                break
+
+    if ts_col is None or val_col is None:
+        raise ValueError(
+            f"Could not detect timestamp and value columns from CSV columns: {list(df.columns)}"
+        )
+    return ts_col, val_col
+
+
+def parse_uploaded_csv_bytes(raw_bytes: bytes, step_minutes: int = 60) -> pd.DataFrame:
+    """Parse uploaded CSV bytes (standard, Home Assistant export, or auto-detected) into tz-naive UTC series."""
+    if not raw_bytes or not raw_bytes.strip():
+        raise ValueError("Uploaded CSV is empty")
+
+    text: str | None = None
+    for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw_bytes.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ValueError("Uploaded CSV could not be decoded as text")
+
+    try:
+        df = pd.read_csv(io.StringIO(text))
+    except Exception as exc:
+        raise ValueError(f"Failed to parse uploaded CSV: {exc}") from exc
+
+    if df.empty:
+        raise ValueError("Uploaded CSV contains no rows")
+
+    ts_col, val_col = _detect_csv_columns(df)
+    lower_cols = {str(c).strip().lower(): str(c) for c in df.columns}
+    work = df.copy()
+
+    # Clean Home Assistant non-numeric states and pick primary entity when multiple entities exist
+    val_str = work[val_col].astype(str).str.strip()
+    work = work[~val_str.str.lower().isin(_IGNORED_STATES)].copy()
+    work["_numeric_val"] = pd.to_numeric(work[val_col], errors="coerce")
+    work = work.dropna(subset=["_numeric_val"])
+
+    if "entity_id" in lower_cols and not work.empty:
+        ent_col = lower_cols["entity_id"]
+        entities = [str(e).strip() for e in work[ent_col].dropna().unique() if str(e).strip()]
+        if len(entities) > 1:
+            preferred = next(
+                (e for e in entities if any(k in e.lower() for k in ("load", "power", "consumption", "energy"))),
+                entities[0],
+            )
+            work = work[work[ent_col].astype(str).str.strip() == preferred]
+
+    if work.empty:
+        raise ValueError("Uploaded CSV contains no valid numeric rows")
+
+    renamed = pd.DataFrame({"timestamp": work[ts_col], "value": work["_numeric_val"]})
+    out = resample_series_df(renamed, step_minutes=step_minutes)
+    if out.empty:
+        raise ValueError("Uploaded CSV contains no valid timestamp/value pairs")
+    return out
+
+
 def load_csv_or_parquet(
     path: str | Path,
     timestamp_col: str = "timestamp",
@@ -256,8 +401,8 @@ def generate_demo_household_df(
 
     rng = np.random.default_rng(42)
     hours = np.asarray(timestamps.hour + timestamps.minute / 60.0, dtype=float)
-    day_of_year = np.asarray(timestamps.dayofyear, dtype=float)
-    is_weekend = np.asarray(timestamps.dayofweek >= 5, dtype=float)
+    day_of_year = np.asarray(timestamps.day_of_year, dtype=float)
+    is_weekend = np.asarray(timestamps.day_of_week >= 5, dtype=float)
 
     # Synthetic outdoor temperature (C) and cloud fraction (0..1)
     temp_c = 14.0 + 5.0 * np.sin(2.0 * np.pi * (hours - 9.0) / 24.0) + 2.0 * np.sin(2.0 * np.pi * day_of_year / 365.0)

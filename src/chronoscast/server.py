@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 import inspect
+import io
 import logging
 import math
 import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,41 +21,60 @@ from typing import Any, TypeVar
 
 import httpx
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from starlette.datastructures import UploadFile
 
 from chronoscast import __version__
 from chronoscast.calibration import CalibrationStore
-from chronoscast.config import Settings, get_settings
+from chronoscast.config import Settings, get_settings, save_settings
 from chronoscast.covariates import fetch_ha_calendar_events, fetch_weather_covariates
 from chronoscast.forecaster import get_forecaster
-from chronoscast.ingest_ha import generate_demo_household_df, load_ha_history
+from chronoscast.ingest_ha import (
+    generate_demo_household_df,
+    load_ha_history,
+    parse_uploaded_csv_bytes,
+)
 from chronoscast.models import (
     AggregateSummary,
     CalibrationMetrics,
     CalibrationRunSummary,
+    ConnectionTargetStatus,
+    ConnectionTestRequest,
+    ConnectionTestResult,
     EmhassMpcPayload,
     ForecastPoint,
     ForecastRequest,
     ForecastResponse,
     PublishEmhassRequest,
     PublishHafoRequest,
+    SavedScenario,
+    SavedScenarioCreate,
     SeriesPoint,
+    SettingsUpdateRequest,
     StatementRecord,
     WeatherSummary,
 )
 from chronoscast.publishers import (
     build_emhass_payload,
     build_hafo_payload,
+    generate_ha_yaml_snippet,
     push_emhass_mpc,
     push_hafo_sensor,
 )
+from chronoscast.tariffs import build_tariff_schedule, evaluate_tariff
 
 logger = logging.getLogger(__name__)
 
 RESERVED_PORT = 8787
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+AVAILABLE_MODELS: tuple[str, ...] = (
+    "amazon/chronos-3-base",
+    "amazon/chronos-3-small",
+    "amazon/chronos-3-mini",
+    "amazon/chronos-3-tiny",
+)
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -61,6 +86,18 @@ def _cuda_available() -> bool:
         return bool(torch.cuda.is_available())
     except Exception:
         return False
+
+
+def _cuda_vram_mb() -> float | None:
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        total_bytes = torch.cuda.get_device_properties(0).total_memory
+        return round(total_bytes / (1024.0 * 1024.0), 1)
+    except Exception:
+        return None
 
 
 def _resolve_device_label(settings: Settings) -> str:
@@ -197,20 +234,76 @@ def _record_calibration_run(
         logger.debug("Skipping calibration run record: %s", exc)
 
 
+def _fetch_ha_tariff_rates(settings: Settings) -> list[float] | None:
+    """Optionally fetch numeric tariff rates from a configured Home Assistant entity."""
+    if not (settings.ha_url and settings.ha_token and settings.ha_tariff_entity):
+        return None
+    url = f"{settings.ha_url.rstrip('/')}/api/states/{settings.ha_tariff_entity.strip()}"
+    headers = {"Authorization": f"Bearer {settings.ha_token}", "Content-Type": "application/json"}
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.get(url, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    attrs = payload.get("attributes")
+    if isinstance(attrs, dict):
+        for key in ("rates", "prices", "forecast"):
+            raw = attrs.get(key)
+            if isinstance(raw, list) and raw:
+                extracted: list[float] = []
+                for item in raw:
+                    if isinstance(item, (int, float)):
+                        extracted.append(float(item))
+                    elif isinstance(item, dict):
+                        val = item.get("value") or item.get("import_rate") or item.get("price")
+                        if isinstance(val, (int, float)):
+                            extracted.append(float(val))
+                if extracted:
+                    return extracted
+    try:
+        return [float(payload["state"])]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _resolve_uploaded_csv_path(
+    csv_path: str | None,
+    csv_upload_id: str | None,
+    settings: Settings,
+) -> str | None:
+    if csv_path is not None:
+        return csv_path
+    if not csv_upload_id:
+        return None
+    safe_id = Path(csv_upload_id).name
+    if safe_id != csv_upload_id or not safe_id or any(c in safe_id for c in ("/", "\\", "..")):
+        raise ValueError("Invalid csv_upload_id")
+    candidate = Path(settings.data_dir) / "uploads" / f"{safe_id}.csv"
+    if not candidate.is_file():
+        raise FileNotFoundError(f"Uploaded CSV '{csv_upload_id}' not found")
+    return str(candidate)
+
+
 def run_forecast_pipeline(
     req: ForecastRequest,
     settings: Settings,
     csv_path: str | None = None,
 ) -> ForecastResponse:
-    """Execute end-to-end history, weather, Chronos-3 forecast, and payload assembly."""
-    if csv_path is not None:
+    """Execute end-to-end history, weather, Chronos-3 forecast, tariffs, and payload assembly."""
+    resolved_csv = _resolve_uploaded_csv_path(csv_path, req.csv_upload_id, settings)
+    if resolved_csv is not None:
         history_df = load_ha_history(
             req.entity_id,
             settings,
             days=14,
             step_minutes=req.step_minutes,
             use_demo=False,
-            csv_path=csv_path,
+            csv_path=resolved_csv,
         )
     else:
         history_df = load_ha_history(
@@ -285,6 +378,26 @@ def run_forecast_pipeline(
     else:
         calendar_events = []
 
+    cal_store = _get_calibration_store(settings)
+    try:
+        cal_summary, _ = get_calibration_summary_and_runs(
+            cal_store,
+            history_df=history_df,
+            limit=20,
+            entity_id=req.entity_id,
+        )
+    except Exception as exc:
+        logger.debug("Calibration lookup/seed skipped: %s", exc)
+        cal_summary = None
+
+    conformal_margin = 0.0
+    if req.conformal_calibrate:
+        try:
+            conformal_margin = float(cal_store.compute_conformal_margin(req.entity_id))
+        except Exception as exc:
+            logger.debug("Conformal margin lookup skipped: %s", exc)
+            conformal_margin = 0.0
+
     prediction_length = max(1, int(round(req.horizon_hours * 60 / req.step_minutes)))
     forecaster = get_forecaster(settings)
     result = forecaster.forecast(
@@ -298,11 +411,17 @@ def run_forecast_pipeline(
         include_quantiles=req.include_quantiles,
         tariff_per_kwh=req.tariff_per_kwh,
         pv_history_df=pv_history_df,
+        pv_dampening=req.pv_dampening,
+        conformal_margin=conformal_margin,
     )
 
     model_id = str(result.get("model_id") or req.model_id or settings.model_id)
     device = str(result.get("device") or _resolve_device_label(settings))
     inference_seconds = float(result.get("inference_seconds") or 0.0)
+    raw_vram = result.get("vram_mb")
+    vram_mb = float(raw_vram) if raw_vram is not None else None
+    pv_dampening = float(result.get("pv_dampening", req.pv_dampening))
+    conformal_applied = bool(result.get("conformal_applied", False))
 
     baseline = _coerce_models(result.get("baseline") or [], ForecastPoint)
     steered = _coerce_models(result.get("steered") or [], ForecastPoint)
@@ -311,27 +430,43 @@ def run_forecast_pipeline(
     aggregates = _coerce_models(result.get("aggregates") or [], AggregateSummary)
     history = _df_to_series_points(history_df)
 
+    ha_rates = (
+        _fetch_ha_tariff_rates(settings)
+        if (not req.use_demo and settings.ha_tariff_entity)
+        else None
+    )
+    tariff_slots = build_tariff_schedule(
+        timestamps=[p.time for p in steered],
+        profile=req.tariff_profile,
+        base_rate=req.tariff_per_kwh,
+        export_rate=req.export_tariff_per_kwh,
+        custom_rates=req.custom_rates,
+        ha_rates=ha_rates,
+    )
+    tariff_summary = evaluate_tariff(
+        steered_load=steered,
+        baseline_load=baseline,
+        pv_forecast=pv_forecast,
+        slots=tariff_slots,
+        step_minutes=req.step_minutes,
+        standing_charge_per_day=req.standing_charge_per_day,
+        currency=settings.currency,
+        flat_rate=req.tariff_per_kwh,
+        profile=req.tariff_profile,
+    )
+
     hafo_payload = build_hafo_payload(
         entity_id=_hafo_entity_for(req.entity_id),
         source_entity=req.entity_id,
         forecast=steered,
+        tariff_summary=tariff_summary,
     )
     emhass_payload = build_emhass_payload(
         load_forecast=steered,
         pv_forecast=pv_forecast or None,
+        tariff_slots=tariff_slots,
     )
 
-    cal_store = _get_calibration_store(settings)
-    try:
-        cal_summary, _ = get_calibration_summary_and_runs(
-            cal_store,
-            history_df=history_df,
-            limit=20,
-            entity_id=req.entity_id,
-        )
-    except Exception as exc:
-        logger.debug("Calibration lookup/seed skipped: %s", exc)
-        cal_summary = None
     _record_calibration_run(cal_store, req, model_id, steered, history)
 
     return ForecastResponse(
@@ -347,6 +482,7 @@ def run_forecast_pipeline(
         pv_forecast=pv_forecast,
         statements=statements,
         aggregates=aggregates,
+        tariff=tariff_summary,
         weather=weather_summary,
         hafo_payload=hafo_payload,
         emhass_payload=emhass_payload,
@@ -355,6 +491,9 @@ def run_forecast_pipeline(
             if cal_summary is None or isinstance(cal_summary, CalibrationMetrics)
             else CalibrationMetrics.model_validate(cal_summary)
         ),
+        vram_mb=vram_mb,
+        pv_dampening=pv_dampening,
+        conformal_applied=conformal_applied,
     )
 
 
@@ -368,6 +507,11 @@ async def _auto_publish_loop(settings: Settings) -> None:
                 horizon_hours=48,
                 use_demo=use_demo,
                 tariff_per_kwh=settings.tariff_per_kwh,
+                tariff_profile=settings.tariff_profile,
+                export_tariff_per_kwh=settings.export_tariff_per_kwh,
+                standing_charge_per_day=settings.standing_charge_per_day,
+                pv_dampening=settings.pv_dampening,
+                conformal_calibrate=settings.conformal_calibrate,
             )
             response = await asyncio.to_thread(run_forecast_pipeline, req, settings)
             if settings.ha_url and settings.ha_token:
@@ -388,6 +532,142 @@ async def _auto_publish_loop(settings: Settings) -> None:
         except Exception as exc:
             logger.warning("Auto-publish cycle failed: %s", exc)
         await asyncio.sleep(interval_seconds)
+
+
+def _probe_http_target(
+    name: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    not_configured_detail: str = "",
+) -> ConnectionTargetStatus:
+    """Probe an external HTTP target and measure latency without raising."""
+    clean_url = url.strip()
+    if not clean_url:
+        return ConnectionTargetStatus(
+            name=name,
+            ok=False,
+            status="not_configured",
+            latency_ms=None,
+            detail=not_configured_detail or f"{name} URL is not configured",
+        )
+    t0 = time.perf_counter()
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.get(clean_url, headers=headers, params=params)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        ok = 200 <= resp.status_code < 300
+        return ConnectionTargetStatus(
+            name=name,
+            ok=ok,
+            status="connected" if ok else f"http_{resp.status_code}",
+            latency_ms=latency_ms,
+            detail=f"HTTP {resp.status_code}",
+        )
+    except httpx.HTTPError as exc:
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return ConnectionTargetStatus(
+            name=name,
+            ok=False,
+            status="unreachable",
+            latency_ms=latency_ms,
+            detail=str(exc),
+        )
+
+
+def _parse_multipart_fallback(
+    content_type: str,
+    body: bytes,
+) -> tuple[bytes, str, int]:
+    """Parse multipart/form-data without requiring python-multipart."""
+    raw_msg = (
+        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+        + body
+    )
+    msg = BytesParser(policy=email_default_policy).parsebytes(raw_msg)
+    if not msg.is_multipart():
+        raise HTTPException(status_code=400, detail="Invalid multipart/form-data payload.")
+
+    file_bytes: bytes | None = None
+    filename = "upload.csv"
+    step_minutes = 60
+
+    for part in msg.iter_parts():
+        field_name = part.get_param("name", header="content-disposition")
+        payload = part.get_payload(decode=True)
+        if field_name == "file" and payload is not None:
+            file_bytes = payload
+            part_filename = part.get_filename()
+            if part_filename:
+                filename = part_filename
+        elif field_name == "step_minutes" and payload is not None:
+            try:
+                step_minutes = int(payload.decode("utf-8").strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid step_minutes") from exc
+
+    if file_bytes is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Multipart request must include a 'file' upload field.",
+        )
+    return file_bytes, filename, step_minutes
+
+
+def _build_forecast_csv(forecast_resp: ForecastResponse) -> str:
+    """Serialize ForecastResponse curves and tariff slots into RFC-4180 CSV."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(
+        [
+            "timestamp",
+            "baseline_kw",
+            "p10_kw",
+            "p25_kw",
+            "p50_kw",
+            "p75_kw",
+            "p90_kw",
+            "pv_kw",
+            "net_grid_kw",
+            "import_rate",
+            "tier",
+        ]
+    )
+    slots = forecast_resp.tariff.slots if forecast_resp.tariff else []
+    for idx, pt in enumerate(forecast_resp.steered):
+        base_kw = (
+            forecast_resp.baseline[idx].p50
+            if idx < len(forecast_resp.baseline)
+            else pt.p50
+        )
+        p25_val = pt.p25 if pt.p25 is not None else round((pt.p10 + pt.p50) / 2.0, 4)
+        p75_val = pt.p75 if pt.p75 is not None else round((pt.p50 + pt.p90) / 2.0, 4)
+        pv_kw = (
+            forecast_resp.pv_forecast[idx].p50
+            if idx < len(forecast_resp.pv_forecast)
+            else 0.0
+        )
+        net_grid_kw = round(pt.p50 - pv_kw, 4)
+        slot = slots[idx] if idx < len(slots) else None
+        import_rate = slot.import_rate if slot else 0.0
+        tier = slot.tier if slot else "standard"
+        writer.writerow(
+            [
+                pt.time,
+                round(base_kw, 4),
+                round(pt.p10, 4),
+                round(p25_val, 4),
+                round(pt.p50, 4),
+                round(p75_val, 4),
+                round(pt.p90, 4),
+                round(pv_kw, 4),
+                net_grid_kw,
+                round(import_rate, 4),
+                tier,
+            ]
+        )
+    return buf.getvalue()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -429,6 +709,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_id": cfg.model_id,
             "device": _resolve_device_label(cfg),
             "cuda_available": _cuda_available(),
+            "vram_mb": _cuda_vram_mb(),
+            "available_models": list(AVAILABLE_MODELS),
+            "tariff_profile": cfg.tariff_profile,
             "port": cfg.port,
         }
 
@@ -441,6 +724,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             horizon_hours=48,
             use_demo=True,
             tariff_per_kwh=cfg.tariff_per_kwh,
+            tariff_profile=cfg.tariff_profile,
+            export_tariff_per_kwh=cfg.export_tariff_per_kwh,
+            standing_charge_per_day=cfg.standing_charge_per_day,
+            pv_dampening=cfg.pv_dampening,
+            conformal_calibrate=cfg.conformal_calibrate,
         )
         response = run_forecast_pipeline(demo_req, cfg)
         application.state.demo_cache = response
@@ -449,16 +737,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.post("/api/forecast", response_model=ForecastResponse)
     def post_forecast(req: ForecastRequest) -> ForecastResponse:
         cfg: Settings = application.state.settings
-        return run_forecast_pipeline(req, cfg)
+        try:
+            return run_forecast_pipeline(req, cfg)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @application.get("/api/calibration")
-    def get_calibration(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
+    def get_calibration(
+        limit: int = Query(default=20, ge=1, le=200),
+        entity_id: str = Query(default="sensor.home_power"),
+    ) -> dict[str, Any]:
         cfg: Settings = application.state.settings
         store = _get_calibration_store(cfg)
-        summary, runs = get_calibration_summary_and_runs(store, limit=limit)
+        summary, runs = get_calibration_summary_and_runs(
+            store, limit=limit, entity_id=entity_id
+        )
         if summary is None and not runs:
             demo_history = load_ha_history(
-                "sensor.home_power",
+                entity_id,
                 cfg,
                 days=14,
                 step_minutes=60,
@@ -468,6 +766,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 store,
                 history_df=demo_history,
                 limit=limit,
+                entity_id=entity_id,
             )
         return {
             "summary": summary.model_dump() if summary else None,
@@ -475,7 +774,250 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 r.model_dump() if isinstance(r, BaseModel) else r
                 for r in runs
             ],
+            "hourly_profile": store.hourly_error_profile(entity_id),
         }
+
+    @application.get("/api/scenarios", response_model=list[SavedScenario])
+    def list_scenarios() -> list[SavedScenario]:
+        store = _get_calibration_store(application.state.settings)
+        return store.list_scenarios()
+
+    @application.post("/api/scenarios", response_model=SavedScenario)
+    def create_scenario(req: SavedScenarioCreate) -> SavedScenario:
+        if not req.name.strip() or not req.scenario_text.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Both scenario name and scenario_text must be non-empty.",
+            )
+        store = _get_calibration_store(application.state.settings)
+        return store.create_scenario(req)
+
+    @application.delete("/api/scenarios/{scenario_id}")
+    def delete_scenario(scenario_id: int) -> dict[str, Any]:
+        store = _get_calibration_store(application.state.settings)
+        deleted = store.delete_scenario(scenario_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Saved scenario {scenario_id} not found.",
+            )
+        return {"status": "deleted", "id": scenario_id}
+
+    @application.get("/api/settings")
+    def get_runtime_settings() -> dict[str, Any]:
+        cfg: Settings = application.state.settings
+        return cfg.model_dump(mode="json")
+
+    @application.put("/api/settings")
+    def update_runtime_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+        if req.port == RESERVED_PORT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Port {RESERVED_PORT} is reserved for claude-phone. Use port 8790 or another port.",
+            )
+        cfg: Settings = application.state.settings
+        updates = req.model_dump(exclude_none=True)
+        if "data_dir" in updates:
+            updates["data_dir"] = Path(updates["data_dir"])
+        try:
+            merged = cfg.model_dump()
+            merged.update(updates)
+            updated = Settings(**merged)
+            save_settings(updated)
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        application.state.settings = updated
+        application.state.demo_cache = None
+        return updated.model_dump(mode="json")
+
+    @application.post("/api/connections/test", response_model=ConnectionTestResult)
+    def test_connections(
+        req: ConnectionTestRequest | None = Body(default=None),
+    ) -> ConnectionTestResult:
+        cfg: Settings = application.state.settings
+        params_req = req or ConnectionTestRequest()
+
+        ha_url = (
+            params_req.ha_url if params_req.ha_url is not None else cfg.ha_url
+        ).strip().rstrip("/")
+        ha_token = (
+            params_req.ha_token if params_req.ha_token is not None else cfg.ha_token
+        ).strip()
+        emhass_url = (
+            params_req.emhass_url if params_req.emhass_url is not None else cfg.emhass_url
+        ).strip().rstrip("/")
+        ollama_url = (
+            params_req.ollama_url if params_req.ollama_url is not None else cfg.ollama_url
+        ).strip().rstrip("/")
+
+        ha_headers = (
+            {"Authorization": f"Bearer {ha_token}", "Content-Type": "application/json"}
+            if ha_token
+            else None
+        )
+        targets = [
+            _probe_http_target(
+                "home_assistant",
+                f"{ha_url}/api/" if ha_url else "",
+                headers=ha_headers,
+                not_configured_detail="Home Assistant URL not configured",
+            ),
+            _probe_http_target(
+                "emhass",
+                f"{emhass_url}/" if emhass_url else "",
+                not_configured_detail="EMHASS URL not configured",
+            ),
+            (
+                _probe_http_target(
+                    "open_meteo",
+                    "https://api.open-meteo.com/v1/forecast",
+                    params={
+                        "latitude": cfg.open_meteo_lat,
+                        "longitude": cfg.open_meteo_lon,
+                        "hourly": "temperature_2m",
+                        "forecast_days": 1,
+                    },
+                )
+                if params_req.test_open_meteo
+                else ConnectionTargetStatus(
+                    name="open_meteo",
+                    ok=True,
+                    status="skipped",
+                    detail="Skipped by request",
+                )
+            ),
+            _probe_http_target(
+                "ollama",
+                f"{ollama_url}/api/tags" if ollama_url else "",
+                not_configured_detail="Ollama URL not configured",
+            ),
+        ]
+        return ConnectionTestResult(targets=targets)
+
+    @application.post("/api/upload-csv")
+    async def upload_csv(request: Request) -> dict[str, Any]:
+        cfg: Settings = application.state.settings
+        content_type = request.headers.get("content-type", "").lower()
+        filename = "upload.csv"
+        step_minutes = 60
+
+        if "multipart/form-data" in content_type:
+            try:
+                form = await request.form()
+                file_item = form.get("file")
+                if not isinstance(file_item, UploadFile):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Multipart request must include a 'file' upload field.",
+                    )
+                filename = file_item.filename or filename
+                raw_bytes = await file_item.read()
+                raw_step = form.get("step_minutes")
+                if raw_step is not None:
+                    try:
+                        step_minutes = int(str(raw_step))
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail="Invalid step_minutes") from exc
+            except (AssertionError, RuntimeError):
+                raw_body = await request.body()
+                raw_bytes, filename, step_minutes = _parse_multipart_fallback(
+                    request.headers.get("content-type", ""),
+                    raw_body,
+                )
+        else:
+            try:
+                body = await request.json()
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Expected multipart file or JSON {filename, content}.",
+                ) from exc
+            if not isinstance(body, dict) or body.get("content") is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="JSON payload must include 'content'.",
+                )
+            filename = str(body.get("filename") or filename)
+            raw_bytes = str(body["content"]).encode("utf-8")
+            if body.get("step_minutes") is not None:
+                try:
+                    step_minutes = int(body["step_minutes"])
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="Invalid step_minutes") from exc
+
+        try:
+            parsed_df = parse_uploaded_csv_bytes(raw_bytes, step_minutes=step_minutes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        upload_id = uuid.uuid4().hex[:12]
+        uploads_dir = Path(cfg.data_dir) / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        target_path = uploads_dir / f"{upload_id}.csv"
+        out_df = parsed_df[["timestamp", "value"]].copy()
+        out_df["timestamp"] = pd.to_datetime(out_df["timestamp"]).dt.tz_localize("UTC").dt.strftime(
+            "%Y-%m-%dT%H:%M:%S+00:00"
+        )
+        out_df.to_csv(target_path, index=False)
+
+        start_iso = pd.Timestamp(parsed_df["timestamp"].iloc[0]).tz_localize("UTC").isoformat()
+        end_iso = pd.Timestamp(parsed_df["timestamp"].iloc[-1]).tz_localize("UTC").isoformat()
+        return {
+            "upload_id": upload_id,
+            "filename": Path(filename).name,
+            "rows": int(len(parsed_df)),
+            "start": start_iso,
+            "end": end_iso,
+            "mean_kw": round(float(parsed_df["value"].mean()), 4),
+            "peak_kw": round(float(parsed_df["value"].max()), 4),
+        }
+
+    @application.post("/api/export/csv")
+    def export_csv(payload: dict[str, Any] = Body(...)) -> Response:
+        cfg: Settings = application.state.settings
+        try:
+            if "steered" in payload and "baseline" in payload:
+                forecast_resp = ForecastResponse.model_validate(payload)
+            else:
+                req = ForecastRequest.model_validate(payload)
+                forecast_resp = run_forecast_pipeline(req, cfg)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        csv_text = _build_forecast_csv(forecast_resp)
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="chronoscast-forecast.csv"'
+            },
+        )
+
+    @application.get("/api/ha-snippet")
+    def get_ha_snippet(
+        request: Request,
+        worker_url: str = Query(default=""),
+        entity_id: str = Query(default="sensor.home_power"),
+        emhass_url: str = Query(default=""),
+    ) -> dict[str, str]:
+        cfg: Settings = application.state.settings
+        resolved_worker = (
+            worker_url.strip().rstrip("/")
+            or str(request.base_url).rstrip("/")
+            or f"http://{cfg.host}:{cfg.port}"
+        )
+        resolved_emhass = emhass_url.strip().rstrip("/") or cfg.emhass_url
+        yaml_text = generate_ha_yaml_snippet(
+            worker_url=resolved_worker,
+            entity_id=entity_id,
+            emhass_url=resolved_emhass,
+        )
+        return {"yaml": yaml_text}
 
     @application.post("/api/publish/hafo")
     def publish_hafo(req: PublishHafoRequest) -> dict[str, Any]:

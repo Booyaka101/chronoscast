@@ -95,6 +95,9 @@ def _cmd_forecast(args: argparse.Namespace) -> int:
         scenario_text=args.scenario,
         model_id=args.model,
         tariff_per_kwh=args.tariff,
+        tariff_profile=args.tariff_profile or settings.tariff_profile,
+        pv_dampening=args.pv_dampening if args.pv_dampening is not None else settings.pv_dampening,
+        conformal_calibrate=bool(args.conformal or settings.conformal_calibrate),
         use_demo=use_demo,
     )
     response = run_forecast_pipeline(req, settings, csv_path=args.csv)
@@ -239,6 +242,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_forecast.add_argument("--csv", default=None, help="Optional CSV history path (timestamp, value).")
     p_forecast.add_argument("--entity", default="sensor.home_power", help="Source Home Assistant entity ID.")
     p_forecast.add_argument("--tariff", type=float, default=0.28, help="Tariff per kWh for cost estimates.")
+    p_forecast.add_argument(
+        "--tariff-profile",
+        choices=["flat", "tou_peak_offpeak", "dynamic_spot", "custom"],
+        default=None,
+        help="Tariff schedule profile override.",
+    )
+    p_forecast.add_argument(
+        "--pv-dampening",
+        type=float,
+        default=None,
+        help="PV forecast multiplier (0.1 to 1.5).",
+    )
+    p_forecast.add_argument(
+        "--conformal",
+        action="store_true",
+        help="Apply split-conformal calibration margins to prediction intervals.",
+    )
     p_forecast.add_argument("--live", action="store_true", help="Fetch live history from Home Assistant.")
     p_forecast.add_argument(
         "--output",

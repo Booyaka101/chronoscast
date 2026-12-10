@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,9 +16,107 @@ class SeriesPoint(BaseModel):
 class ForecastPoint(BaseModel):
     time: str
     p10: float
+    p25: float | None = None
     p50: float
+    p75: float | None = None
     p90: float
     quantiles: dict[str, float] | None = None
+
+
+class TariffSlot(BaseModel):
+    time: str
+    import_rate: float
+    export_rate: float
+    tier: Literal["plunge", "cheap", "standard", "peak"]
+
+
+class ChargeWindow(BaseModel):
+    start_time: str
+    end_time: str
+    duration_hours: float
+    avg_rate: float
+    estimated_cost: float
+    starts_in_minutes: int
+
+
+class TariffSummary(BaseModel):
+    profile: str
+    currency: str
+    standing_charge_per_day: float
+    current_rate: float
+    current_tier: str
+    plunge_pricing: bool
+    next_cheap_window: ChargeWindow | None = None
+    next_peak_window: ChargeWindow | None = None
+    net_cost_p50: float
+    baseline_net_cost_p50: float
+    standing_charge_total: float
+    export_credit_p50: float
+    flat_comparison_cost: float
+    savings_vs_flat: float
+    slots: list[TariffSlot] = Field(default_factory=list)
+
+
+class SavedScenario(BaseModel):
+    id: int
+    name: str
+    scenario_text: str
+    category: str = "custom"
+    pinned: bool = False
+    created_at: str
+
+
+class SavedScenarioCreate(BaseModel):
+    name: str
+    scenario_text: str
+    category: str = "custom"
+    pinned: bool = False
+
+
+class ConnectionTestRequest(BaseModel):
+    ha_url: str | None = None
+    ha_token: str | None = None
+    emhass_url: str | None = None
+    ollama_url: str | None = None
+    test_open_meteo: bool = True
+
+
+class ConnectionTargetStatus(BaseModel):
+    name: str
+    ok: bool
+    status: str
+    latency_ms: float | None = None
+    detail: str = ""
+
+
+class ConnectionTestResult(BaseModel):
+    targets: list[ConnectionTargetStatus] = Field(default_factory=list)
+
+
+class SettingsUpdateRequest(BaseModel):
+    ha_url: str | None = None
+    ha_token: str | None = None
+    ha_db_path: str | None = None
+    emhass_url: str | None = None
+    open_meteo_lat: float | None = None
+    open_meteo_lon: float | None = None
+    model_id: str | None = None
+    device: str | None = None
+    port: int | None = None
+    host: str | None = None
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    data_dir: str | None = None
+    tariff_per_kwh: float | None = None
+    currency: str | None = None
+    publish_interval_minutes: int | None = None
+    calendar_entities: list[str] | None = None
+    tariff_profile: str | None = None
+    export_tariff_per_kwh: float | None = None
+    standing_charge_per_day: float | None = None
+    pv_dampening: float | None = None
+    conformal_calibrate: bool | None = None
+    ha_tariff_entity: str | None = None
 
 
 class AggregateSummary(BaseModel):
@@ -44,6 +142,8 @@ class StatementRecord(BaseModel):
     type: str
     episodes: list[tuple[int, int]] = Field(default_factory=list)
     variate: str | None = None
+    label: str = ""
+    explanation: str = ""
 
 
 class HafoForecastItem(BaseModel):
@@ -64,6 +164,8 @@ class EmhassMpcPayload(BaseModel):
     timestamps: list[str] = Field(default_factory=list)
     soc_init: float | None = None
     soc_final: float | None = None
+    load_cost_forecast: list[float] = Field(default_factory=list)
+    prod_price_forecast: list[float] = Field(default_factory=list)
 
 
 class CalibrationMetrics(BaseModel):
@@ -101,6 +203,13 @@ class ForecastRequest(BaseModel):
     model_id: str | None = None
     include_quantiles: bool = False
     tariff_per_kwh: float = Field(default=0.28, ge=0.0)
+    tariff_profile: str = "tou_peak_offpeak"
+    export_tariff_per_kwh: float = Field(default=0.08, ge=0.0)
+    standing_charge_per_day: float = Field(default=0.45, ge=0.0)
+    pv_dampening: float = 1.0
+    conformal_calibrate: bool = False
+    custom_rates: list[float] | None = None
+    csv_upload_id: str | None = None
     use_demo: bool = True
     latitude: float | None = None
     longitude: float | None = None
@@ -119,10 +228,14 @@ class ForecastResponse(BaseModel):
     pv_forecast: list[ForecastPoint] = Field(default_factory=list)
     statements: list[StatementRecord] = Field(default_factory=list)
     aggregates: list[AggregateSummary] = Field(default_factory=list)
+    tariff: TariffSummary | None = None
     weather: WeatherSummary
     hafo_payload: HafoSensorPayload
     emhass_payload: EmhassMpcPayload
     calibration: CalibrationMetrics | None = None
+    vram_mb: float | None = None
+    pv_dampening: float = 1.0
+    conformal_applied: bool = False
 
 
 class PublishHafoRequest(BaseModel):

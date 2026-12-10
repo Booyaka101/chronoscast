@@ -9,11 +9,12 @@ from typing import Any
 
 import pytest
 
-from chronoscast.models import ForecastPoint
+from chronoscast.models import ChargeWindow, ForecastPoint, TariffSlot, TariffSummary
 from chronoscast.publishers import (
     OPEN_METEO_ATTRIBUTION,
     build_emhass_payload,
     build_hafo_payload,
+    generate_ha_yaml_snippet,
     push_emhass_mpc,
     push_hafo_sensor,
 )
@@ -24,7 +25,9 @@ def _sample_points(prefix_val: float = 1.0, count: int = 4) -> list[ForecastPoin
         ForecastPoint(
             time=f"2026-03-10T0{i}:00:00+00:00",
             p10=round(prefix_val + i * 0.1 - 0.2, 4),
+            p25=round(prefix_val + i * 0.1 - 0.1, 4),
             p50=round(prefix_val + i * 0.1, 4),
+            p75=round(prefix_val + i * 0.1 + 0.15, 4),
             p90=round(prefix_val + i * 0.1 + 0.3, 4),
         )
         for i in range(count)
@@ -161,3 +164,84 @@ def test_push_hafo_sensor_over_local_http_server() -> None:
     assert req["headers"].get("Authorization") == "Bearer test-ha-token"
     assert req["body"]["state"] == pytest.approx(1.1)
     assert req["body"]["attributes"]["source_entity"] == "sensor.home_power"
+
+
+def test_hafo_p25_p75_and_tariff_summary_and_emhass_tariff_costs() -> None:
+    points = _sample_points(prefix_val=1.5, count=4)
+    pv_pts = _sample_points(prefix_val=0.4, count=4)
+    slots = [
+        TariffSlot(
+            time=pt.time,
+            import_rate=round(0.14 + i * 0.05, 4),
+            export_rate=0.08,
+            tier="cheap" if i == 0 else "standard",
+        )
+        for i, pt in enumerate(points)
+    ]
+    tariff_summary = TariffSummary(
+        profile="tou_peak_offpeak",
+        currency="USD",
+        standing_charge_per_day=0.45,
+        current_rate=0.14,
+        current_tier="cheap",
+        plunge_pricing=False,
+        next_cheap_window=ChargeWindow(
+            start_time=points[0].time,
+            end_time=points[2].time,
+            duration_hours=3.0,
+            avg_rate=0.19,
+            estimated_cost=0.85,
+            starts_in_minutes=0,
+        ),
+        next_peak_window=None,
+        net_cost_p50=1.25,
+        baseline_net_cost_p50=1.20,
+        standing_charge_total=0.075,
+        export_credit_p50=0.0,
+        flat_comparison_cost=1.50,
+        savings_vs_flat=0.25,
+        slots=slots,
+    )
+
+    hafo = build_hafo_payload(
+        entity_id="sensor.chronoscast_home_power_forecast",
+        source_entity="sensor.home_power",
+        forecast=points,
+        tariff_summary=tariff_summary,
+    )
+    assert hafo.attributes["p25"][0] == {"time": points[0].time, "value": pytest.approx(1.4)}
+    assert hafo.attributes["p75"][0] == {"time": points[0].time, "value": pytest.approx(1.65)}
+    assert hafo.attributes["tariff_summary"]["current_rate"] == pytest.approx(0.14)
+    assert hafo.attributes["tariff_summary"]["current_tier"] == "cheap"
+    assert hafo.attributes["tariff_summary"]["next_cheap_window"]["avg_rate"] == pytest.approx(0.19)
+
+    emhass = build_emhass_payload(
+        points,
+        pv_pts,
+        soc_init=0.5,
+        soc_final=0.85,
+        scale_to_watts=True,
+        tariff_slots=slots,
+    )
+    assert emhass.load_cost_forecast == [0.14, 0.19, 0.24, 0.29]
+    assert emhass.prod_price_forecast == [0.08, 0.08, 0.08, 0.08]
+
+    with _RecordingServer() as srv:
+        push_emhass_mpc(emhass, emhass_url=srv.base_url)
+    assert len(srv.requests) == 1
+    assert srv.requests[0]["body"]["load_cost_forecast"] == [0.14, 0.19, 0.24, 0.29]
+    assert srv.requests[0]["body"]["prod_price_forecast"] == [0.08, 0.08, 0.08, 0.08]
+
+
+def test_generate_ha_yaml_snippet() -> None:
+    yaml_text = generate_ha_yaml_snippet(
+        worker_url="http://127.0.0.1:8790/",
+        entity_id="sensor.home_power",
+        emhass_url="http://127.0.0.1:5000",
+    )
+    assert "rest_command:" in yaml_text
+    assert "http://127.0.0.1:8790/api/forecast" in yaml_text
+    assert "http://127.0.0.1:5000/action/naive-mpc-optim" in yaml_text
+    assert "sensor.chronoscast_home_power_forecast" in yaml_text
+    assert "template:" in yaml_text
+    assert "automation:" in yaml_text

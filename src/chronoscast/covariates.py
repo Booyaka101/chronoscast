@@ -37,7 +37,7 @@ def _synthetic_weather_df(timestamps: pd.DatetimeIndex) -> pd.DataFrame:
     """Build deterministic diurnal weather covariates for fallback or historical backfills."""
     steps = len(timestamps)
     hours = (timestamps.hour + timestamps.minute / 60.0).to_numpy(dtype=float)
-    day_of_year = timestamps.dayofyear.to_numpy(dtype=float)
+    day_of_year = timestamps.day_of_year.to_numpy(dtype=float)
 
     temp_c = (
         13.5

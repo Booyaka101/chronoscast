@@ -14,6 +14,7 @@ from chronoscast.ingest_ha import (
     load_csv_or_parquet,
     load_ha_history,
     load_ha_sqlite,
+    parse_uploaded_csv_bytes,
     resample_series_df,
 )
 
@@ -112,3 +113,28 @@ def test_load_ha_history_sources_and_demo(ha_sqlite_db: Path, sample_csv_path: P
     demo_full = generate_demo_household_df(days=2, step_minutes=60, include_pv=True)
     assert {"timestamp", "load_kw", "pv_kw"} <= set(demo_full.columns)
     assert len(demo_full) == 48
+
+
+def test_parse_uploaded_csv_bytes_standard_and_ha_export() -> None:
+    std_csv = (
+        "timestamp,value\n"
+        "2026-03-10T00:00:00Z,1.2\n"
+        "2026-03-10T01:00:00Z,1.5\n"
+        "2026-03-10T02:00:00Z,1.8\n"
+    ).encode("utf-8")
+    std_df = parse_uploaded_csv_bytes(std_csv, step_minutes=60)
+    assert len(std_df) == 3
+    _assert_chronos_compatible_utc(std_df)
+    assert std_df["value"].tolist() == pytest.approx([1.2, 1.5, 1.8])
+
+    ha_csv = (
+        "entity_id,state,last_changed\n"
+        "sensor.home_power,1.1,2026-03-10T00:00:00Z\n"
+        "sensor.home_power,unavailable,2026-03-10T01:00:00Z\n"
+        "sensor.home_power,1.7,2026-03-10T02:00:00Z\n"
+    ).encode("utf-8")
+    ha_df = parse_uploaded_csv_bytes(ha_csv, step_minutes=60)
+    assert len(ha_df) == 3
+    _assert_chronos_compatible_utc(ha_df)
+    assert ha_df.loc[0, "value"] == pytest.approx(1.1)
+    assert ha_df.loc[2, "value"] == pytest.approx(1.7)
