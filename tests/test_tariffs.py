@@ -7,7 +7,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from chronoscast.models import ForecastPoint
-from chronoscast.tariffs import build_tariff_schedule, evaluate_tariff
+from chronoscast.tariffs import (
+    build_tariff_schedule,
+    evaluate_tariff,
+    extract_ha_tariff_rates,
+)
 
 
 def _hourly_timestamps(hours: int = 24, start_hour: int = 0) -> list[str]:
@@ -202,3 +206,148 @@ def test_evaluate_tariff_dynamic_spot_plunge_and_15m_steps() -> None:
     assert summary.next_cheap_window.avg_rate < 0.05
     # No evening peak in 10:00..15:45 window
     assert summary.next_peak_window is None
+
+
+def test_build_tariff_schedule_timezone_shifted_tou() -> None:
+    # 2026-07-15T00:00:00Z .. 23:00:00Z (UTC+10 in Australia/Sydney, UTC-4 in America/New_York)
+    base = datetime(2026, 7, 15, 0, 0, 0, tzinfo=timezone.utc)
+    timestamps = [(base + timedelta(hours=i)).isoformat() for i in range(24)]
+
+    utc_slots = build_tariff_schedule(
+        timestamps, profile="tou_peak_offpeak", base_rate=0.30, timezone="UTC"
+    )
+    syd_slots = build_tariff_schedule(
+        timestamps, profile="tou_peak_offpeak", base_rate=0.30, timezone="Australia/Sydney"
+    )
+    ny_slots = build_tariff_schedule(
+        timestamps, profile="tou_peak_offpeak", base_rate=0.30, timezone="America/New_York"
+    )
+
+    assert all(s.time.endswith("+00:00") for s in (*utc_slots, *syd_slots, *ny_slots))
+    # 07:00 UTC:
+    # - UTC: 07:00 -> standard (0.30)
+    # - Sydney (UTC+10): 17:00 -> peak (0.45)
+    # - New York (UTC-4): 03:00 -> cheap (0.15)
+    assert utc_slots[7].tier == "standard" and utc_slots[7].import_rate == pytest.approx(0.30)
+    assert syd_slots[7].tier == "peak" and syd_slots[7].import_rate == pytest.approx(0.45)
+    assert ny_slots[7].tier == "cheap" and ny_slots[7].import_rate == pytest.approx(0.15)
+
+    # 21:00 UTC:
+    # - UTC: 21:00 -> standard
+    # - Sydney (UTC+10): 07:00 next day -> standard
+    # - New York (UTC-4): 17:00 -> peak
+    assert utc_slots[21].tier == "standard"
+    assert syd_slots[21].tier == "standard"
+    assert ny_slots[21].tier == "peak"
+
+
+def test_extract_ha_tariff_rates_providers() -> None:
+    timestamps = [
+        "2026-07-15T00:00:00+00:00",
+        "2026-07-15T01:00:00+00:00",
+        "2026-07-15T02:00:00+00:00",
+    ]
+
+    # 1a. Nord Pool raw_today / raw_tomorrow
+    nordpool_raw = {
+        "state": "0.22",
+        "attributes": {
+            "raw_today": [
+                {
+                    "start": "2026-07-15T00:00:00+00:00",
+                    "end": "2026-07-15T01:00:00+00:00",
+                    "value": 0.11,
+                },
+                {
+                    "start": "2026-07-15T01:00:00+00:00",
+                    "end": "2026-07-15T02:00:00+00:00",
+                    "value": 0.22,
+                },
+            ],
+            "raw_tomorrow": [
+                {
+                    "start": "2026-07-15T02:00:00+00:00",
+                    "end": "2026-07-15T03:00:00+00:00",
+                    "value": 0.33,
+                }
+            ],
+        },
+    }
+    assert extract_ha_tariff_rates(nordpool_raw, timestamps, timezone_name="UTC") == pytest.approx(
+        [0.11, 0.22, 0.33]
+    )
+
+    # 1b. Nord Pool today / tomorrow 24-element hourly lists mapped in local timezone (Sydney UTC+10)
+    today_list = [round(0.10 + h * 0.01, 4) for h in range(24)]
+    tomorrow_list = [round(0.50 + h * 0.01, 4) for h in range(24)]
+    nordpool_lists = {
+        "state": "0.20",
+        "attributes": {"today": today_list, "tomorrow": tomorrow_list},
+    }
+    # 00:00Z, 01:00Z, 02:00Z -> 10:00, 11:00, 12:00 local Sydney -> indices 10, 11, 12 of today_list
+    assert extract_ha_tariff_rates(
+        nordpool_lists, timestamps, timezone_name="Australia/Sydney"
+    ) == pytest.approx([today_list[10], today_list[11], today_list[12]])
+
+    # 2. Octopus Agile (attributes.rates)
+    octopus = {
+        "state": "0.18",
+        "attributes": {
+            "rates": [
+                {
+                    "start": "2026-07-15T00:00:00Z",
+                    "end": "2026-07-15T01:00:00Z",
+                    "value_inc_vat": 0.145,
+                },
+                {
+                    "start": "2026-07-15T01:00:00Z",
+                    "end": "2026-07-15T02:00:00Z",
+                    "value_inc_vat": -0.025,
+                },
+                {
+                    "start": "2026-07-15T02:00:00Z",
+                    "end": "2026-07-15T03:00:00Z",
+                    "value_inc_vat": 0.312,
+                },
+            ]
+        },
+    }
+    assert extract_ha_tariff_rates(octopus, timestamps) == pytest.approx([0.145, -0.025, 0.312])
+
+    # 3. Amber Electric (attributes.forecasts)
+    amber = {
+        "state": "0.24",
+        "attributes": {
+            "forecasts": [
+                {
+                    "start_time": "2026-07-15T00:00:00+00:00",
+                    "end_time": "2026-07-15T01:00:00+00:00",
+                    "per_kwh": 0.19,
+                },
+                {
+                    "start_time": "2026-07-15T01:00:00+00:00",
+                    "end_time": "2026-07-15T02:00:00+00:00",
+                    "per_kwh": 0.24,
+                },
+                {
+                    "start_time": "2026-07-15T02:00:00+00:00",
+                    "end_time": "2026-07-15T03:00:00+00:00",
+                    "per_kwh": 0.42,
+                },
+            ]
+        },
+    }
+    assert extract_ha_tariff_rates(amber, timestamps) == pytest.approx([0.19, 0.24, 0.42])
+
+    # 4. Tibber (attributes.prices)
+    tibber = {
+        "state": "0.25",
+        "attributes": {
+            "prices": [
+                {"startsAt": "2026-07-15T00:00:00+00:00", "total": 0.21},
+                {"startsAt": "2026-07-15T01:00:00+00:00", "total": 0.26},
+                {"startsAt": "2026-07-15T02:00:00+00:00", "total": 0.29},
+            ]
+        },
+    }
+    assert extract_ha_tariff_rates(tibber, timestamps) == pytest.approx([0.21, 0.26, 0.29])

@@ -9,6 +9,7 @@
     calibration: null,
     scenarios: [],
     horizonHours: 48,
+    timezone: "UTC",
     exportTariffPerKwh: 0.08,
     standingChargePerDay: 0.45,
     csvUploadId: null,
@@ -58,6 +59,8 @@
     cfgOllamaModel: document.getElementById("cfg-ollama-model"),
     cfgLat: document.getElementById("cfg-lat"),
     cfgLon: document.getElementById("cfg-lon"),
+    cfgTimezone: document.getElementById("cfg-timezone"),
+    cfgTimezoneCustom: document.getElementById("cfg-timezone-custom"),
     cfgTariffProfile: document.getElementById("cfg-tariff-profile"),
     cfgTariffRate: document.getElementById("cfg-tariff-rate"),
     cfgExportRate: document.getElementById("cfg-export-rate"),
@@ -67,6 +70,7 @@
     cfgConformal: document.getElementById("cfg-conformal"),
     heroTierPill: document.getElementById("hero-tier-pill"),
     heroTierText: document.getElementById("hero-tier-text"),
+    heroSourceBadge: document.getElementById("hero-source-badge"),
     heroCurrentRate: document.getElementById("hero-current-rate"),
     heroPlungeBadge: document.getElementById("hero-plunge-badge"),
     heroRateSub: document.getElementById("hero-rate-sub"),
@@ -136,7 +140,10 @@
     calSparkline: document.getElementById("cal-sparkline"),
     calSparkSummary: document.getElementById("cal-spark-summary"),
     calRunsBody: document.getElementById("cal-runs-body"),
+    calModeBadge: document.getElementById("cal-mode-badge"),
+    scoreRunsBtn: document.getElementById("score-runs-btn"),
     refreshCalBtn: document.getElementById("refresh-cal-btn"),
+    tableTimeHeader: document.getElementById("table-time-header"),
     hafoMeta: document.getElementById("hafo-meta"),
     hafoJson: document.getElementById("hafo-json"),
     emhassMeta: document.getElementById("emhass-meta"),
@@ -173,26 +180,71 @@
     return `${sign}${currencyPrefix(currency)}${Math.abs(num).toFixed(decimals)}`;
   }
 
-  function formatUtcShort(isoStr) {
+  function activeTimeZone() {
+    return state.forecast?.tariff?.timezone || state.timezone || "UTC";
+  }
+
+  function resolveTimeZone(tzName) {
+    const raw = (tzName || "UTC").trim();
+    if (!raw || raw.toUpperCase() === "UTC") return "UTC";
+    const candidate = raw.toLowerCase() === "local"
+      ? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")
+      : raw;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+      return candidate;
+    } catch {
+      return "UTC";
+    }
+  }
+
+  function getTimeZoneShort(tzName, date = new Date()) {
+    const tz = resolveTimeZone(tzName);
+    if (tz === "UTC") return "UTC";
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        timeZoneName: "short",
+      }).formatToParts(date);
+      const found = parts.find((p) => p.type === "timeZoneName");
+      return found ? found.value : tz;
+    } catch {
+      return "UTC";
+    }
+  }
+
+  function formatTzShort(isoStr, tzName = activeTimeZone()) {
     const dt = new Date(isoStr);
     if (Number.isNaN(dt.getTime())) {
       return String(isoStr || "--").slice(0, 16);
     }
-    const month = dt.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
-    const day = String(dt.getUTCDate()).padStart(2, "0");
-    const hh = String(dt.getUTCHours()).padStart(2, "0");
-    const mm = String(dt.getUTCMinutes()).padStart(2, "0");
-    return `${month} ${day} ${hh}:${mm}`;
+    const tz = resolveTimeZone(tzName);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(dt);
+    const get = (type) => parts.find((p) => p.type === type)?.value || "";
+    return `${get("month")} ${get("day")} ${get("hour")}:${get("minute")}`;
   }
 
-  function formatUtcTimeOnly(isoStr) {
+  function formatTzTimeOnly(isoStr, tzName = activeTimeZone()) {
     const dt = new Date(isoStr);
     if (Number.isNaN(dt.getTime())) {
       return String(isoStr || "--").slice(11, 16);
     }
-    const hh = String(dt.getUTCHours()).padStart(2, "0");
-    const mm = String(dt.getUTCMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
+    const tz = resolveTimeZone(tzName);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(dt);
+    const get = (type) => parts.find((p) => p.type === type)?.value || "";
+    return `${get("hour")}:${get("minute")}`;
   }
 
   function formatCountdown(minutes) {
@@ -384,17 +436,32 @@
     }
 
     const cur = tariff.currency || "USD";
+    const tz = tariff.timezone || state.timezone || "UTC";
+    const tzShort = getTimeZoneShort(tz);
     const tier = String(tariff.current_tier || "standard").toLowerCase();
     els.heroCurrentRate.textContent = `${formatMoney(tariff.current_rate, cur, 3)}/kWh`;
     els.heroTierText.textContent = tier.toUpperCase();
     els.heroTierPill.className = `tier-pill tier-${["plunge", "cheap", "standard", "peak"].includes(tier) ? tier : "standard"}`;
     els.heroPlungeBadge.hidden = !tariff.plunge_pricing;
-    els.heroRateSub.textContent = `${tariff.profile} · ${formatMoney(tariff.standing_charge_per_day, cur, 2)}/day`;
+
+    const src = String(tariff.source || "profile");
+    if (src.startsWith("ha_sensor:")) {
+      els.heroSourceBadge.hidden = false;
+      els.heroSourceBadge.textContent = "HA Sensor";
+      els.heroRateSub.textContent = `${src.slice(10)} · ${formatMoney(tariff.standing_charge_per_day, cur, 2)}/day`;
+    } else if (src === "custom") {
+      els.heroSourceBadge.hidden = false;
+      els.heroSourceBadge.textContent = "Custom";
+      els.heroRateSub.textContent = `Custom schedule · ${formatMoney(tariff.standing_charge_per_day, cur, 2)}/day`;
+    } else {
+      els.heroSourceBadge.hidden = true;
+      els.heroRateSub.textContent = `${tariff.profile} · ${formatMoney(tariff.standing_charge_per_day, cur, 2)}/day`;
+    }
 
     const cheap = tariff.next_cheap_window;
     if (cheap) {
       els.heroCheapCountdown.textContent = formatCountdown(cheap.starts_in_minutes);
-      els.heroCheapSpan.textContent = `${formatUtcTimeOnly(cheap.start_time)} - ${formatUtcTimeOnly(cheap.end_time)} UTC`;
+      els.heroCheapSpan.textContent = `${formatTzTimeOnly(cheap.start_time, tz)} - ${formatTzTimeOnly(cheap.end_time, tz)} ${tzShort}`;
       els.heroCheapDetail.textContent = `Avg ${formatMoney(cheap.avg_rate, cur, 3)}/kWh · Est ${formatMoney(cheap.estimated_cost, cur, 2)}`;
     } else {
       els.heroCheapCountdown.textContent = "None";
@@ -405,7 +472,7 @@
     const peak = tariff.next_peak_window;
     if (peak) {
       els.heroPeakCountdown.textContent = formatCountdown(peak.starts_in_minutes);
-      els.heroPeakSpan.textContent = `${formatUtcTimeOnly(peak.start_time)} - ${formatUtcTimeOnly(peak.end_time)} UTC`;
+      els.heroPeakSpan.textContent = `${formatTzTimeOnly(peak.start_time, tz)} - ${formatTzTimeOnly(peak.end_time, tz)} ${tzShort}`;
       els.heroPeakDetail.textContent = `Peak ${formatMoney(peak.avg_rate, cur, 3)}/kWh · Est ${formatMoney(peak.estimated_cost, cur, 2)}`;
     } else {
       els.heroPeakCountdown.textContent = "Clear";
@@ -431,7 +498,7 @@
         const sIdx = Math.max(0, Math.min(steered.length - 1, Number(start)));
         const eIdx = Math.max(0, Math.min(steered.length - 1, Number(end)));
         if (steered.length > 0 && steered[sIdx] && steered[eIdx]) {
-          return `${formatUtcShort(steered[sIdx].time)} to ${formatUtcShort(steered[eIdx].time)}`;
+          return `${formatTzShort(steered[sIdx].time)} to ${formatTzShort(steered[eIdx].time)}`;
         }
         return `Steps ${start}..${end}`;
       })
@@ -514,7 +581,7 @@
     }
     if (peakPoint) {
       els.kpiPeakKw.textContent = `${peakPoint.p50.toFixed(2)} kW`;
-      els.kpiPeakTime.textContent = `At ${formatUtcShort(peakPoint.time)} UTC`;
+      els.kpiPeakTime.textContent = `At ${formatTzShort(peakPoint.time)} ${getTimeZoneShort(activeTimeZone())}`;
     } else {
       els.kpiPeakKw.textContent = "--";
       els.kpiPeakTime.textContent = "--";
@@ -681,6 +748,19 @@
         r.skill_score !== null &&
         r.skill_score !== undefined
     );
+    if (els.calModeBadge) {
+      const hasLive = scoredRuns.some((r) => r.model_id && r.model_id !== "demo-backtest");
+      if (hasLive) {
+        els.calModeBadge.textContent = "Live Scored";
+        els.calModeBadge.classList.add("is-live");
+      } else if (scoredRuns.length > 0) {
+        els.calModeBadge.textContent = "Demo Backtest";
+        els.calModeBadge.classList.remove("is-live");
+      } else {
+        els.calModeBadge.textContent = "Pending";
+        els.calModeBadge.classList.remove("is-live");
+      }
+    }
     els.calRunsBody.replaceChildren();
     if (scoredRuns.length === 0) {
       const tr = document.createElement("tr");
@@ -700,7 +780,7 @@
         : "0.0%";
       const skillPct = Number(run.skill_score) * 100;
       const cells = [
-        formatUtcShort(run.created_at),
+        formatTzShort(run.created_at),
         String(run.model_id || "chronos-3").replace("amazon/", ""),
         `${run.horizon_hours}h`,
         Number(run.mae).toFixed(3),
@@ -734,7 +814,7 @@
       const p75 = s.p75 !== null && s.p75 !== undefined ? Number(s.p75) : null;
       return {
         time: s.time,
-        timeFormatted: formatUtcShort(s.time),
+        timeFormatted: formatTzShort(s.time),
         base: baseVal,
         p10: Number(s.p10),
         p25,
@@ -752,6 +832,10 @@
 
   function renderForecastTable() {
     if (!state.forecast) return;
+    const tzShort = getTimeZoneShort(activeTimeZone());
+    if (els.tableTimeHeader) {
+      els.tableTimeHeader.textContent = `Time (${tzShort})`;
+    }
     const currency = state.forecast.tariff?.currency || "USD";
     const filter = state.tableFilter.trim().toLowerCase();
     let rows = buildForecastRows(state.forecast);
@@ -1111,7 +1195,7 @@
             "font-family": "ui-monospace, monospace",
             "text-anchor": t === 0 ? "start" : t === tickCount - 1 ? "end" : "middle",
           },
-          formatUtcShort(points[idx].time)
+          formatTzShort(points[idx].time)
         )
       );
     }
@@ -1347,7 +1431,7 @@
     els.chartTooltip.replaceChildren();
     const title = document.createElement("div");
     title.className = "tooltip-time";
-    title.textContent = `${formatUtcShort(pt.time)} UTC`;
+    title.textContent = `${formatTzShort(pt.time)} ${getTimeZoneShort(activeTimeZone())}`;
     els.chartTooltip.appendChild(title);
 
     for (const [k, v] of rows) {
@@ -1401,11 +1485,15 @@
 
   function renderForecast(data) {
     state.forecast = data;
+    if (data.tariff?.timezone) {
+      state.timezone = data.tariff.timezone;
+    }
     syncHorizonButtons(data.horizon_hours);
     updateStatusPill();
 
+    const tzShort = getTimeZoneShort(activeTimeZone());
     const conformalNote = data.conformal_applied ? " · Conformal ON" : "";
-    els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m step${conformalNote}`;
+    els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m · ${tzShort}${conformalNote}`;
 
     const hasSteered = Boolean((data.statements || []).length > 0 || els.scenarioInput.value.trim());
     els.resetScenarioBtn.hidden = !hasSteered;
@@ -1537,9 +1625,37 @@
     }
   }
 
+  function ensureBrowserTimezoneOption() {
+    if (!els.cfgTimezone) return;
+    try {
+      const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (!browserTz) return;
+      const exists = Array.from(els.cfgTimezone.options).some((opt) => opt.value === browserTz);
+      if (!exists) {
+        const opt = document.createElement("option");
+        opt.value = browserTz;
+        opt.textContent = `${browserTz} (Browser)`;
+        const customOpt = els.cfgTimezone.querySelector('option[value="__custom__"]');
+        els.cfgTimezone.insertBefore(opt, customOpt || null);
+      }
+    } catch {
+      /* ignore Intl errors */
+    }
+  }
+
+  function syncTimezoneCustomVisibility() {
+    if (!els.cfgTimezone || !els.cfgTimezoneCustom) return;
+    const isCustom = els.cfgTimezone.value === "__custom__";
+    els.cfgTimezoneCustom.hidden = !isCustom;
+    if (isCustom && !els.cfgTimezoneCustom.value) {
+      els.cfgTimezoneCustom.value = state.timezone && state.timezone !== "UTC" ? state.timezone : "";
+    }
+  }
+
   /* Settings Modal */
   function populateSettingsForm(cfg) {
     if (!cfg) return;
+    ensureBrowserTimezoneOption();
     els.cfgTheme.value = getStoredScheme() || "system";
     if (cfg.model_id) els.cfgModelId.value = cfg.model_id;
     if (cfg.device) els.cfgDevice.value = cfg.device;
@@ -1551,6 +1667,18 @@
     els.cfgOllamaModel.value = cfg.ollama_model || "llama3.2";
     els.cfgLat.value = cfg.open_meteo_lat ?? 52.52;
     els.cfgLon.value = cfg.open_meteo_lon ?? 13.41;
+
+    const tzVal = (cfg.timezone || "UTC").trim();
+    const hasOpt = Array.from(els.cfgTimezone.options).some((opt) => opt.value === tzVal);
+    if (hasOpt) {
+      els.cfgTimezone.value = tzVal;
+      els.cfgTimezoneCustom.hidden = true;
+    } else {
+      els.cfgTimezone.value = "__custom__";
+      els.cfgTimezoneCustom.hidden = false;
+      els.cfgTimezoneCustom.value = tzVal;
+    }
+
     if (cfg.tariff_profile) els.cfgTariffProfile.value = cfg.tariff_profile;
     els.cfgTariffRate.value = cfg.tariff_per_kwh ?? 0.28;
     els.cfgExportRate.value = cfg.export_tariff_per_kwh ?? 0.08;
@@ -1613,6 +1741,10 @@
     els.settingsStatus.hidden = true;
     applyThemePreference(els.cfgTheme.value);
 
+    const chosenTz = els.cfgTimezone.value === "__custom__"
+      ? (els.cfgTimezoneCustom.value.trim() || "UTC")
+      : (els.cfgTimezone.value || "UTC");
+
     const payload = {
       model_id: els.cfgModelId.value,
       device: els.cfgDevice.value,
@@ -1624,6 +1756,7 @@
       ollama_model: els.cfgOllamaModel.value.trim() || "llama3.2",
       open_meteo_lat: Number(els.cfgLat.value),
       open_meteo_lon: Number(els.cfgLon.value),
+      timezone: chosenTz,
       tariff_profile: els.cfgTariffProfile.value,
       tariff_per_kwh: Number(els.cfgTariffRate.value),
       export_tariff_per_kwh: Number(els.cfgExportRate.value),
@@ -1639,6 +1772,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      const prevTz = state.timezone;
+      state.timezone = updated.timezone || chosenTz || "UTC";
       els.modelSelect.value = updated.model_id || payload.model_id;
       els.tariffProfileSelect.value = updated.tariff_profile || payload.tariff_profile;
       els.tariffInput.value = updated.tariff_per_kwh ?? payload.tariff_per_kwh;
@@ -1652,6 +1787,9 @@
       els.settingsDialog.close();
       const health = await fetchJson("/api/health");
       renderHealth(health);
+      if (state.forecast && prevTz !== state.timezone) {
+        await runForecast();
+      }
       showBanner("Settings saved.");
     } catch (err) {
       showBanner(`Save failed: ${err.message}`, true, els.settingsStatus);
@@ -1680,6 +1818,20 @@
     }
   }
 
+  async function scoreRealizedRuns() {
+    if (!els.scoreRunsBtn) return;
+    els.scoreRunsBtn.disabled = true;
+    try {
+      const resp = await fetchJson("/api/calibration/score", { method: "POST" });
+      await refreshCalibration();
+      showBanner(resp.detail || `Scored ${resp.scored_count} runs (${resp.pending_count} pending).`);
+    } catch (err) {
+      showBanner(`Scoring failed: ${err.message}`, true);
+    } finally {
+      els.scoreRunsBtn.disabled = false;
+    }
+  }
+
   async function runForecast() {
     setLoading(true);
     try {
@@ -1695,6 +1847,7 @@
         tariff_per_kwh: Number(els.tariffInput.value) || 0.28,
         export_tariff_per_kwh: state.exportTariffPerKwh,
         standing_charge_per_day: state.standingChargePerDay,
+        timezone: state.timezone || "UTC",
         pv_dampening: Number(els.pvDampeningInput.value) || 1.0,
         conformal_calibrate: els.conformalCheckbox.checked,
         use_demo: sourceMode === "demo",
@@ -1868,6 +2021,9 @@
     els.cfgTheme.addEventListener("change", () => {
       applyThemePreference(els.cfgTheme.value);
     });
+    if (els.cfgTimezone) {
+      els.cfgTimezone.addEventListener("change", syncTimezoneCustomVisibility);
+    }
     els.testConnectionsBtn.addEventListener("click", testConnections);
     els.settingsForm.addEventListener("submit", saveSettings);
   }
@@ -1982,6 +2138,9 @@
       showTooltipAtIndex(next);
     });
 
+    if (els.scoreRunsBtn) {
+      els.scoreRunsBtn.addEventListener("click", scoreRealizedRuns);
+    }
     els.refreshCalBtn.addEventListener("click", refreshCalibration);
     els.downloadJsonBtn.addEventListener("click", downloadJsonExport);
     els.downloadCsvBtn.addEventListener("click", downloadCsvExport);
@@ -2065,6 +2224,7 @@
 
     if (settingsRes.status === "fulfilled") {
       const cfg = settingsRes.value;
+      if (cfg.timezone) state.timezone = cfg.timezone;
       if (cfg.model_id) els.modelSelect.value = cfg.model_id;
       if (cfg.tariff_profile) els.tariffProfileSelect.value = cfg.tariff_profile;
       if (cfg.tariff_per_kwh !== undefined) els.tariffInput.value = cfg.tariff_per_kwh;

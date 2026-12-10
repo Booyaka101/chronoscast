@@ -98,6 +98,7 @@ def _cmd_forecast(args: argparse.Namespace) -> int:
         tariff_profile=args.tariff_profile or settings.tariff_profile,
         pv_dampening=args.pv_dampening if args.pv_dampening is not None else settings.pv_dampening,
         conformal_calibrate=bool(args.conformal or settings.conformal_calibrate),
+        timezone=args.timezone or settings.timezone,
         use_demo=use_demo,
     )
     response = run_forecast_pipeline(req, settings, csv_path=args.csv)
@@ -258,6 +259,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--conformal",
         action="store_true",
         help="Apply split-conformal calibration margins to prediction intervals.",
+    )
+    p_forecast.add_argument(
+        "--timezone",
+        default=None,
+        help="IANA timezone for tariff evaluation (e.g. UTC, Australia/Sydney).",
     )
     p_forecast.add_argument("--live", action="store_true", help="Fetch live history from Home Assistant.")
     p_forecast.add_argument(

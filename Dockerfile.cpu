@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    CHRONOSCAST_DATA_DIR=/app/data \
+    HF_HOME=/app/data/hf \
+    CHRONOSCAST_DEVICE=cpu \
+    CHRONOSCAST_MODEL=amazon/chronos-3-tiny \
+    CHRONOSCAST_MODEL_ID=amazon/chronos-3-tiny
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.7,<3" \
+    && pip install --no-cache-dir . \
+    && mkdir -p /app/data
+
+EXPOSE 8790
+
+ENTRYPOINT ["chronoscast", "serve", "--host", "0.0.0.0", "--port", "8790"]

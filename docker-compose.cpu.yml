@@ -1,0 +1,17 @@
+services:
+  chronoscast:
+    build:
+      context: .
+      dockerfile: Dockerfile.cpu
+    container_name: chronoscast-cpu
+    ports:
+      - "8790:8790"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - CHRONOSCAST_DATA_DIR=/app/data
+      - HF_HOME=/app/data/hf
+      - CHRONOSCAST_DEVICE=cpu
+      - CHRONOSCAST_MODEL=amazon/chronos-3-tiny
+      - CHRONOSCAST_MODEL_ID=amazon/chronos-3-tiny
+    restart: unless-stopped

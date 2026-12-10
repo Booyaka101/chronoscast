@@ -6,7 +6,7 @@ import contextlib
 import json
 import math
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -652,3 +652,73 @@ class CalibrationStore:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM saved_scenarios WHERE id = ?", (scenario_id,))
             return cur.rowcount > 0
+
+    def auto_score_pending_runs(
+        self,
+        fetch_actuals_fn: Callable[[str, datetime, datetime], list[SeriesPoint]],
+        max_runs: int = 10,
+        now_utc: datetime | None = None,
+    ) -> tuple[int, int]:
+        """Score elapsed unscored forecast runs against realized actuals."""
+        ref_now = now_utc or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        else:
+            ref_now = ref_now.astimezone(timezone.utc)
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.id, r.entity_id, r.forecast_json
+                FROM forecast_runs r
+                LEFT JOIN calibration_metrics m ON m.run_id = r.id
+                WHERE m.id IS NULL AND r.model_id != 'demo-backtest'
+                ORDER BY r.id ASC
+                """
+            ).fetchall()
+
+        scored_count = 0
+        for row in rows:
+            if scored_count >= max_runs:
+                break
+            forecast_items = json.loads(row["forecast_json"] or "[]")
+            if not forecast_items:
+                continue
+            forecast = [ForecastPoint.model_validate(item) for item in forecast_items]
+            fc_times = [_parse_utc_naive(fp.time).tz_localize(timezone.utc).to_pydatetime() for fp in forecast]
+            start_dt = min(fc_times)
+            end_dt = max(fc_times)
+            if end_dt > ref_now:
+                continue
+
+            entity_id = str(row["entity_id"])
+            actuals = fetch_actuals_fn(entity_id, start_dt, end_dt)
+            if not actuals:
+                continue
+
+            actual_keys = {_parse_utc_naive(pt.time).round("min") for pt in actuals}
+            fc_keys = {_parse_utc_naive(fp.time).round("min") for fp in forecast}
+            if len(actual_keys & fc_keys) < 2:
+                continue
+
+            try:
+                self.score_against_actuals(
+                    run_id=int(row["id"]),
+                    actuals=actuals,
+                    series_id=entity_id,
+                )
+                scored_count += 1
+            except ValueError:
+                continue
+
+        with self._connect() as conn:
+            remaining = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM forecast_runs r
+                LEFT JOIN calibration_metrics m ON m.run_id = r.id
+                WHERE m.id IS NULL AND r.model_id != 'demo-backtest'
+                """
+            ).fetchone()[0]
+
+        return scored_count, int(remaining)

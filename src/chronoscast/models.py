@@ -42,6 +42,8 @@ class ChargeWindow(BaseModel):
 class TariffSummary(BaseModel):
     profile: str
     currency: str
+    timezone: str = "UTC"
+    source: str = "profile"
     standing_charge_per_day: float
     current_rate: float
     current_tier: str
@@ -117,6 +119,7 @@ class SettingsUpdateRequest(BaseModel):
     pv_dampening: float | None = None
     conformal_calibrate: bool | None = None
     ha_tariff_entity: str | None = None
+    timezone: str | None = None
 
 
 class AggregateSummary(BaseModel):
@@ -193,6 +196,13 @@ class CalibrationRunSummary(BaseModel):
     skill_score: float | None = None
 
 
+class ScoreRunsResponse(BaseModel):
+    scored_count: int
+    pending_count: int
+    detail: str
+    summary: CalibrationMetrics | None = None
+
+
 class ForecastRequest(BaseModel):
     entity_id: str = "sensor.home_power"
     pv_entity_id: str | None = "sensor.solar_power"
@@ -210,6 +220,7 @@ class ForecastRequest(BaseModel):
     conformal_calibrate: bool = False
     custom_rates: list[float] | None = None
     csv_upload_id: str | None = None
+    timezone: str = "UTC"
     use_demo: bool = True
     latitude: float | None = None
     longitude: float | None = None

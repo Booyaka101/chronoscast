@@ -1,21 +1,39 @@
-"""Tariff schedule generation and net-metering cost evaluation for ChronosCast."""
+"""Tariff schedule generation, Home Assistant tariff extraction, and cost evaluation."""
 
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
-from typing import Literal
+from datetime import datetime, timedelta, timezone as dt_timezone, tzinfo
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import ChargeWindow, ForecastPoint, TariffSlot, TariffSummary
 
 TariffTier = Literal["plunge", "cheap", "standard", "peak"]
 
 
-def _parse_iso(raw: str) -> datetime:
+def _resolve_tz(timezone_name: str | None) -> tzinfo:
+    if not timezone_name:
+        return dt_timezone.utc
+    cleaned = timezone_name.strip()
+    if not cleaned or cleaned.upper() == "UTC":
+        return dt_timezone.utc
+    if cleaned.lower() == "local":
+        return datetime.now().astimezone().tzinfo or dt_timezone.utc
+    try:
+        return ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return dt_timezone.utc
+
+
+def _parse_iso(raw: str, default_tz: tzinfo = dt_timezone.utc) -> datetime:
     cleaned = raw.strip()
     if cleaned.endswith("Z"):
         cleaned = cleaned[:-1] + "+00:00"
-    return datetime.fromisoformat(cleaned)
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=default_tz)
+    return dt
 
 
 def _classify_tier(rate: float, base_rate: float, profile: str = "") -> TariffTier:
@@ -60,6 +78,219 @@ def _tou_rate(ts: datetime, base_rate: float) -> float:
     return round(base_rate, 4)
 
 
+def _to_float(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
+def _extract_intervals(
+    items: Any,
+    *,
+    start_keys: tuple[str, ...],
+    end_keys: tuple[str, ...],
+    value_keys: tuple[str, ...],
+    default_tz: tzinfo,
+    default_duration: timedelta = timedelta(hours=1),
+) -> list[tuple[datetime, datetime, float]]:
+    if not isinstance(items, list):
+        return []
+    parsed: list[tuple[datetime, datetime | None, float]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        start_raw = next((item.get(k) for k in start_keys if item.get(k) is not None), None)
+        val_raw = next((item.get(k) for k in value_keys if item.get(k) is not None), None)
+        val = _to_float(val_raw)
+        if start_raw is None or val is None:
+            continue
+        try:
+            start_dt = _parse_iso(str(start_raw), default_tz=default_tz)
+        except ValueError:
+            continue
+        end_raw = next((item.get(k) for k in end_keys if item.get(k) is not None), None)
+        end_dt: datetime | None = None
+        if end_raw is not None:
+            try:
+                end_dt = _parse_iso(str(end_raw), default_tz=default_tz)
+            except ValueError:
+                end_dt = None
+        parsed.append((start_dt, end_dt, val))
+
+    if not parsed:
+        return []
+    parsed.sort(key=lambda row: row[0])
+
+    intervals: list[tuple[datetime, datetime, float]] = []
+    for idx, (start_dt, end_dt, val) in enumerate(parsed):
+        if end_dt is None or end_dt <= start_dt:
+            if idx + 1 < len(parsed) and parsed[idx + 1][0] > start_dt:
+                end_dt = parsed[idx + 1][0]
+            else:
+                end_dt = start_dt + default_duration
+        intervals.append((start_dt, end_dt, val))
+    return intervals
+
+
+def _align_intervals_to_timestamps(
+    intervals: list[tuple[datetime, datetime, float]],
+    timestamps: list[str],
+    tz: tzinfo,
+) -> list[float]:
+    intervals_utc = [
+        (s.astimezone(dt_timezone.utc), e.astimezone(dt_timezone.utc), v)
+        for s, e, v in intervals
+    ]
+    by_local_hm: dict[tuple[int, int], float] = {}
+    for s_utc, _, val in intervals_utc:
+        local_s = s_utc.astimezone(tz)
+        by_local_hm[(local_s.hour, local_s.minute)] = val
+
+    aligned: list[float] = []
+    for raw_ts in timestamps:
+        target_utc = _parse_iso(raw_ts).astimezone(dt_timezone.utc)
+        matched: float | None = None
+        for s_utc, e_utc, val in intervals_utc:
+            if s_utc <= target_utc < e_utc:
+                matched = val
+                break
+        if matched is None:
+            if target_utc < intervals_utc[0][0]:
+                local_t = target_utc.astimezone(tz)
+                matched = by_local_hm.get((local_t.hour, local_t.minute), intervals_utc[0][2])
+            else:
+                local_t = target_utc.astimezone(tz)
+                matched = by_local_hm.get((local_t.hour, local_t.minute))
+                if matched is None:
+                    matched = by_local_hm.get((local_t.hour, 0), intervals_utc[-1][2])
+        aligned.append(round(float(matched), 4))
+    return aligned
+
+
+def extract_ha_tariff_rates(
+    state_payload: dict[str, Any],
+    timestamps: list[str],
+    timezone_name: str = "UTC",
+) -> list[float] | None:
+    """Extract per-timestamp import rates from Home Assistant tariff sensor payloads.
+
+    Supports Nord Pool (raw_today/raw_tomorrow or today/tomorrow), Octopus Agile (rates),
+    Amber Electric (forecasts), Tibber (prices), generic HAFO (forecast), and scalar state.
+    """
+    if not timestamps or not isinstance(state_payload, dict):
+        return None
+
+    tz = _resolve_tz(timezone_name)
+    attrs = state_payload.get("attributes")
+    if not isinstance(attrs, dict):
+        attrs = {}
+
+    # 1. Nord Pool raw_today / raw_tomorrow
+    if isinstance(attrs.get("raw_today"), list) and attrs.get("raw_today"):
+        raw_items = list(attrs["raw_today"])
+        if isinstance(attrs.get("raw_tomorrow"), list):
+            raw_items.extend(attrs["raw_tomorrow"])
+        intervals = _extract_intervals(
+            raw_items,
+            start_keys=("start", "start_time"),
+            end_keys=("end", "end_time"),
+            value_keys=("value", "price"),
+            default_tz=tz,
+        )
+        if intervals:
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 2. Octopus Agile (attributes.rates: start / end / value_inc_vat)
+    if isinstance(attrs.get("rates"), list) and attrs.get("rates"):
+        intervals = _extract_intervals(
+            attrs["rates"],
+            start_keys=("start", "valid_from"),
+            end_keys=("end", "valid_to"),
+            value_keys=("value_inc_vat", "value_exc_vat", "value"),
+            default_tz=tz,
+            default_duration=timedelta(minutes=30),
+        )
+        if intervals:
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 3. Amber Electric (attributes.forecasts: start_time / end_time / per_kwh)
+    if isinstance(attrs.get("forecasts"), list) and attrs.get("forecasts"):
+        intervals = _extract_intervals(
+            attrs["forecasts"],
+            start_keys=("start_time", "nem_time", "start"),
+            end_keys=("end_time", "end"),
+            value_keys=("per_kwh", "spot_per_kwh", "value"),
+            default_tz=tz,
+            default_duration=timedelta(minutes=30),
+        )
+        if intervals:
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 4. Tibber (attributes.prices: startsAt / total)
+    if isinstance(attrs.get("prices"), list) and attrs.get("prices"):
+        intervals = _extract_intervals(
+            attrs["prices"],
+            start_keys=("startsAt", "starts_at", "start"),
+            end_keys=("endsAt", "ends_at", "end"),
+            value_keys=("total", "energy", "value"),
+            default_tz=tz,
+            default_duration=timedelta(hours=1),
+        )
+        if intervals:
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 5. Nord Pool / Tibber list-based today / tomorrow (hourly or sub-hourly floats)
+    if isinstance(attrs.get("today"), list) and attrs.get("today"):
+        today_vals = [_to_float(v) for v in attrs["today"]]
+        valid_today = [v for v in today_vals if v is not None]
+        if valid_today and len(valid_today) == len(today_vals):
+            first_local = _parse_iso(timestamps[0]).astimezone(tz)
+            day0 = first_local.replace(hour=0, minute=0, second=0, microsecond=0)
+            step_mins = max(1, (24 * 60) // len(valid_today))
+            slot_delta = timedelta(minutes=step_mins)
+            intervals = []
+            for idx, val in enumerate(valid_today):
+                s_dt = day0 + idx * slot_delta
+                intervals.append((s_dt, s_dt + slot_delta, val))
+
+            tomorrow_raw = attrs.get("tomorrow")
+            if isinstance(tomorrow_raw, list) and tomorrow_raw:
+                tmrw_vals = [_to_float(v) for v in tomorrow_raw]
+                if all(v is not None for v in tmrw_vals):
+                    day1 = day0 + timedelta(days=1)
+                    tmrw_step = timedelta(minutes=max(1, (24 * 60) // len(tmrw_vals)))
+                    for idx, val in enumerate(tmrw_vals):
+                        assert val is not None
+                        s_dt = day1 + idx * tmrw_step
+                        intervals.append((s_dt, s_dt + tmrw_step, val))
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 6. Generic / HAFO attributes.forecast (time / value)
+    if isinstance(attrs.get("forecast"), list) and attrs.get("forecast"):
+        intervals = _extract_intervals(
+            attrs["forecast"],
+            start_keys=("time", "datetime", "start", "start_time"),
+            end_keys=("end", "end_time"),
+            value_keys=("value", "price", "rate"),
+            default_tz=tz,
+        )
+        if intervals:
+            return _align_intervals_to_timestamps(intervals, timestamps, tz)
+
+    # 7. Scalar numeric state fallback
+    scalar = _to_float(state_payload.get("state"))
+    if scalar is not None:
+        return [round(scalar, 4) for _ in timestamps]
+
+    return None
+
+
 def build_tariff_schedule(
     timestamps: list[str],
     profile: str = "tou_peak_offpeak",
@@ -67,32 +298,41 @@ def build_tariff_schedule(
     export_rate: float = 0.08,
     custom_rates: list[float] | None = None,
     ha_rates: list[float] | None = None,
+    timezone: str = "UTC",
 ) -> list[TariffSlot]:
-    """Build per-step import/export tariff slots for flat, TOU, dynamic spot, or custom profiles."""
+    """Build per-step import/export tariff slots in the configured timezone."""
     if not timestamps:
         return []
 
     norm_profile = (profile or "tou_peak_offpeak").strip().lower()
     exp_rate = round(float(export_rate), 4)
-    override_rates = ha_rates if ha_rates else custom_rates
+    tz = _resolve_tz(timezone)
 
     slots: list[TariffSlot] = []
     for idx, raw_ts in enumerate(timestamps):
-        ts = _parse_iso(raw_ts)
-        if norm_profile == "flat":
+        utc_ts = _parse_iso(raw_ts).astimezone(dt_timezone.utc)
+        local_ts = utc_ts.astimezone(tz)
+
+        if ha_rates:
+            imp_rate = round(float(ha_rates[idx % len(ha_rates)]), 4)
+            tier_profile = "custom"
+        elif norm_profile == "flat":
             imp_rate = round(float(base_rate), 4)
+            tier_profile = "flat"
         elif norm_profile == "dynamic_spot":
-            imp_rate = _dynamic_spot_rate(ts, float(base_rate))
+            imp_rate = _dynamic_spot_rate(local_ts, float(base_rate))
+            tier_profile = "dynamic_spot"
         elif norm_profile == "custom":
-            if override_rates:
-                imp_rate = round(float(override_rates[idx % len(override_rates)]), 4)
+            if custom_rates:
+                imp_rate = round(float(custom_rates[idx % len(custom_rates)]), 4)
             else:
                 imp_rate = round(float(base_rate), 4)
+            tier_profile = "custom"
         else:
-            # Default to tou_peak_offpeak
-            imp_rate = _tou_rate(ts, float(base_rate))
+            imp_rate = _tou_rate(local_ts, float(base_rate))
+            tier_profile = "tou_peak_offpeak"
 
-        tier = _classify_tier(imp_rate, float(base_rate), profile=norm_profile)
+        tier = _classify_tier(imp_rate, float(base_rate), profile=tier_profile)
         slots.append(
             TariffSlot(
                 time=raw_ts,
@@ -154,6 +394,8 @@ def evaluate_tariff(
     currency: str = "USD",
     flat_rate: float = 0.28,
     profile: str | None = None,
+    timezone: str = "UTC",
+    source: str = "profile",
 ) -> TariffSummary:
     """Compute net import cost, export credit, standing charge, savings vs flat, and optimal windows."""
     n = min(len(steered_load), len(slots))
@@ -162,6 +404,8 @@ def evaluate_tariff(
         return TariffSummary(
             profile=resolved_profile,
             currency=currency,
+            timezone=timezone,
+            source=source,
             standing_charge_per_day=round(float(standing_charge_per_day), 4),
             current_rate=0.0,
             current_tier="standard",
@@ -248,6 +492,8 @@ def evaluate_tariff(
     return TariffSummary(
         profile=resolved_profile,
         currency=currency,
+        timezone=timezone,
+        source=source,
         standing_charge_per_day=round(float(standing_charge_per_day), 4),
         current_rate=slots[0].import_rate,
         current_tier=slots[0].tier,

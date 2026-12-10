@@ -94,9 +94,12 @@
         <article class="metric-card">
           <div class="metric-top">
             <span class="metric-label">Current Rate</span>
-            <span class="tier-pill tier-standard" id="hero-tier-pill">
-              <span id="hero-tier-text">Standard</span>
-            </span>
+            <div class="metric-badges-inline">
+              <span class="source-badge" id="hero-source-badge" hidden>HA Sensor</span>
+              <span class="tier-pill tier-standard" id="hero-tier-pill">
+                <span id="hero-tier-text">Standard</span>
+              </span>
+            </div>
           </div>
           <div class="metric-val-row">
             <strong class="metric-value" id="hero-current-rate">--</strong>
@@ -366,10 +369,16 @@
       <section class="card" aria-labelledby="calibration-heading">
         <div class="panel-header">
           <div>
-            <h2 id="calibration-heading">Calibration vs historical_shift</h2>
+            <div class="heading-badge-row">
+              <h2 id="calibration-heading">Calibration vs historical_shift</h2>
+              <span class="cal-mode-badge" id="cal-mode-badge">Demo Backtest</span>
+            </div>
             <p class="panel-hint">Out-of-sample rolling backtest accuracy and p10-p90 interval coverage.</p>
           </div>
-          <button type="button" id="refresh-cal-btn" class="btn btn-secondary btn-sm">Refresh</button>
+          <div class="panel-actions-row">
+            <button type="button" id="score-runs-btn" class="btn btn-secondary btn-sm">Score Realized Runs</button>
+            <button type="button" id="refresh-cal-btn" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
         </div>
 
         <div class="cal-metrics" id="cal-metrics">
@@ -499,7 +508,7 @@
                   <caption id="hourly-table-caption" class="sr-only">Sortable load, solar PV, net grid flow, and tariff forecast values</caption>
                   <thead>
                     <tr>
-                      <th scope="col" aria-sort="ascending"><button type="button" class="sort-btn" data-sort-key="time">UTC Time</button></th>
+                      <th scope="col" aria-sort="ascending"><button type="button" class="sort-btn" data-sort-key="time" id="table-time-header">Time</button></th>
                       <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="base">Baseline p50</button></th>
                       <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p10">p10</button></th>
                       <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p25">p25</button></th>
@@ -602,6 +611,25 @@
           <div class="field">
             <label for="cfg-lon">Open-Meteo Longitude</label>
             <input id="cfg-lon" name="open_meteo_lon" type="number" step="0.0001" value="13.41">
+          </div>
+
+          <div class="field">
+            <label for="cfg-timezone">Display &amp; Tariff Timezone</label>
+            <select id="cfg-timezone" name="timezone">
+              <option value="UTC">UTC</option>
+              <option value="local">System Local</option>
+              <option value="Australia/Sydney">Australia/Sydney</option>
+              <option value="Europe/London">Europe/London</option>
+              <option value="Europe/Berlin">Europe/Berlin</option>
+              <option value="America/New_York">America/New_York</option>
+              <option value="America/Chicago">America/Chicago</option>
+              <option value="America/Los_Angeles">America/Los_Angeles</option>
+              <option value="Asia/Singapore">Asia/Singapore</option>
+              <option value="Asia/Tokyo">Asia/Tokyo</option>
+              <option value="Pacific/Auckland">Pacific/Auckland</option>
+              <option value="__custom__">Custom IANA...</option>
+            </select>
+            <input id="cfg-timezone-custom" type="text" placeholder="e.g. Europe/Paris" autocomplete="off" hidden>
           </div>
 
           <div class="field">

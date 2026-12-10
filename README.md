@@ -16,7 +16,7 @@ ChronosCast pairs zero-shot probabilistic Chronos-3 forecasting with Open-Meteo 
 ## What's New in v1.0.0
 
 - **Flagship Web Dashboard**: System-aware Dark and Light theme toggle (`color-scheme: light dark`), native `<dialog>` settings and connection-test modal, "Now vs. Next" hero strip (current tier, plunge pricing alerts, cheapest 3-hour charge window, next peak alert, and net bill savings vs. flat rate), and an interactive dual-axis inline SVG fan chart with nested `p25-p75` (50%) and `p10-p90` (80%) ribbons, PV, net grid flow, tariff overlay, and shaded Chronos-3 statement bands.
-- **Tariff Engine (`tariffs.py`)**: Evaluates `tou_peak_offpeak`, `dynamic_spot` (with midday solar dips and plunge pricing detection), `flat`, and `custom` schedules with net import cost, PV export credits, daily standing charges, and EMHASS `load_cost_forecast` / `prod_price_forecast` alignment.
+- **Tariff Engine (`tariffs.py`)**: Evaluates `tou_peak_offpeak`, `dynamic_spot` (with midday solar dips and plunge pricing detection), `flat`, `custom`, and live Home Assistant tariff sensors (Nord Pool, Octopus Agile, Amber Electric, Tibber) in your configured local IANA timezone with net import cost, PV export credits, daily standing charges, and EMHASS `load_cost_forecast` / `prod_price_forecast` alignment.
 - **Multi-Clause Text Steering & Conformal Calibration**: Compound prompts such as `"Hosting 6 guests Sat-Sun + EV charging Saturday night"` emit distinct validated `StatementRecord` windows with human explanations, optional split-conformal `p10/p90` calibration margins, PV dampening (`0.1` to `1.5`), and CUDA VRAM reporting.
 - **Scenario Presets, CSV Upload & Export Studio**: Persisted SQLite saved scenarios (`GET/POST/DELETE /api/scenarios`), drag-and-drop CSV history uploads (`POST /api/upload-csv`), RFC-4180 CSV export (`POST /api/export/csv`), ready-to-paste Home Assistant YAML snippets (`GET /api/ha-snippet`), and live connection diagnostics (`POST /api/connections/test`).
 
@@ -25,6 +25,16 @@ ChronosCast pairs zero-shot probabilistic Chronos-3 forecasting with Open-Meteo 
 - **CUDA + CPU Fallback**: Configured for `amazon/chronos-3-base` (`bfloat16`) on NVIDIA GPUs such as an RTX 4090 (~2.0 GB peak VRAM including the `Qwen/Qwen3-Embedding-0.6B` text encoder). Supports `amazon/chronos-3-small`, `amazon/chronos-3-mini`, and `amazon/chronos-3-tiny`, automatically falling back to `amazon/chronos-3-tiny` on CPU (`float32`) if CUDA is unavailable or OOM occurs.
 - **Zero-Bedrock `LocalTextTranslator`**: Implements `chronos.chronos3.text.Translator` locally with zero AWS Bedrock dependency. A deterministic rule parser splits multi-clause household events (guests, EV charging, vacations, heat-pump schedules, and Home Assistant calendar events) into validated `ForecastTexts` windows, optionally backed by a local Ollama endpoint, with disk JSON caching.
 - **Gap and DST Safe Ingestion**: Reads Home Assistant `home-assistant_v2.db` SQLite (`states_meta` + `states`), Home Assistant REST history, or uploaded CSV/Parquet files (including standard `timestamp,value` and Home Assistant `entity_id,state,last_changed` exports). Short gaps up to 2 hours are forward-filled and longer gaps are smoothly interpolated before converting all timestamps to timezone-naive UTC for `chronos` compatibility. Output timestamps use explicit `+00:00` UTC offsets.
+
+## Hardware & Non-GPU Guide
+
+ChronosCast runs on both NVIDIA GPUs and CPU-only hosts without code changes:
+
+| Hardware Tier | Recommended Model | Memory / VRAM | Typical 48h Latency | Notes |
+| --- | --- | --- | --- | --- |
+| RTX 4090 / 4 GB+ NVIDIA GPU | `amazon/chronos-3-base` (`bfloat16`) | ~930 MB VRAM unsteered / ~2.07 GB with `Qwen3-Embedding-0.6B` text steering | ~1.1s unsteered / ~3.6s steered | Default CUDA mode via `docker-compose.yml` |
+| CPU-only mini-PC / NAS / laptop | `amazon/chronos-3-tiny` (`float32`) | ~1.0 GB RAM unsteered / ~2.4 GB steered | ~0.46s unsteered / ~4.8s steered | Use `Dockerfile.cpu` and `docker-compose.cpu.yml` (`CHRONOSCAST_DEVICE=cpu`) |
+| Raspberry Pi (ARM64) | `amazon/chronos-3-tiny` (`float32`) | Unsteered `tiny` fits cleanly; text steering needs ~2.4 GB RAM for `Qwen3-Embedding-0.6B` | ~1-3s unsteered | Recommend 4 GB+ RAM model (Pi 4 / Pi 5) when enabling text steering |
 
 ## Quickstart
 
@@ -47,14 +57,22 @@ docker compose up --build
 
 `docker-compose.yml` reserves 1 NVIDIA GPU, exposes `8790:8790`, and persists caches, uploaded CSVs, settings, and calibration history in `./data:/app/data`.
 
+### Docker Compose (CPU-Only / Non-GPU)
+
+```bash
+docker compose -f docker-compose.cpu.yml up --build
+```
+
+`docker-compose.cpu.yml` builds `Dockerfile.cpu` (installing CPU PyTorch from `https://download.pytorch.org/whl/cpu`), sets `CHRONOSCAST_DEVICE=cpu` and `CHRONOSCAST_MODEL=amazon/chronos-3-tiny`, exposes `8790:8790`, and mounts `./data:/app/data` with zero NVIDIA GPU reservation.
+
 ### CLI Usage
 
 ```bash
 # Start API server and dashboard
 chronoscast serve --host 127.0.0.1 --port 8790
 
-# Run a 48-hour forecast with what-if text steering, tariff profile, and conformal bands
-chronoscast forecast --horizon 48 --scenario "Hosting 6 guests Sat-Sun + EV charging Saturday night" --tariff-profile dynamic_spot --pv-dampening 0.9 --conformal
+# Run a 48-hour forecast with what-if text steering, local timezone, tariff profile, and conformal bands
+chronoscast forecast --horizon 48 --timezone Australia/Sydney --scenario "Hosting 6 guests Sat-Sun + EV charging Saturday night" --tariff-profile dynamic_spot --pv-dampening 0.9 --conformal
 
 # Push forecasts to Home Assistant and EMHASS
 chronoscast publish --ha-url http://homeassistant.local:8123 --ha-token YOUR_TOKEN --emhass-url http://homeassistant.local:5000
@@ -71,21 +89,29 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 - `CHRONOSCAST_DEVICE`: `auto`, `cuda`, or `cpu` (default `auto`).
 - `CHRONOSCAST_PORT` / `CHRONOSCAST_HOST`: Bind address (default `127.0.0.1:8790`).
 - `CHRONOSCAST_HA_URL`, `CHRONOSCAST_HA_TOKEN`, `CHRONOSCAST_HA_DB_PATH`: Home Assistant REST API or SQLite recorder path.
-- `CHRONOSCAST_HA_TARIFF_ENTITY`: Optional Home Assistant live tariff entity.
+- `CHRONOSCAST_HA_TARIFF_ENTITY`: Optional Home Assistant live tariff entity (supports Nord Pool, Octopus Agile, Amber Electric, Tibber, and generic HAFO/scalar rate sensors).
 - `CHRONOSCAST_CALENDAR_ENTITIES`: Comma-separated or JSON list of HA calendar entities.
 - `CHRONOSCAST_EMHASS_URL`: EMHASS base URL for MPC optimization pushes.
 - `CHRONOSCAST_OLLAMA_URL`, `CHRONOSCAST_OLLAMA_MODEL`: Optional local Ollama server for LLM-assisted text translation.
 - `CHRONOSCAST_OPEN_METEO_LAT`, `CHRONOSCAST_OPEN_METEO_LON`: Site coordinates for weather covariates.
 - `CHRONOSCAST_TARIFF_PROFILE`, `CHRONOSCAST_TARIFF_PER_KWH`, `CHRONOSCAST_EXPORT_TARIFF_PER_KWH`, `CHRONOSCAST_STANDING_CHARGE_PER_DAY`, `CHRONOSCAST_CURRENCY`: Tariff schedule and cost model settings.
+- `CHRONOSCAST_TIMEZONE`: IANA timezone for local TOU/spot rate evaluation and chart/window display (default `UTC`; e.g., `Australia/Sydney`, `Europe/London`, `America/New_York`, or `local`; also configurable in the dashboard Settings modal).
 - `CHRONOSCAST_PV_DAMPENING`, `CHRONOSCAST_CONFORMAL_CALIBRATE`: Default solar PV scaling (`0.1` to `1.5`) and conformal interval calibration toggle.
 - `CHRONOSCAST_DATA_DIR`: Directory for weather cache, translation cache, `settings.json`, uploaded CSVs, and `calibration.db` (default `data`).
-- `CHRONOSCAST_AUTO_PUBLISH`: Set to `1` to enable background periodic publishing.
+- `CHRONOSCAST_AUTO_PUBLISH`: Set to `1` to enable background periodic publishing and automatic scoring of elapsed forecast runs.
+
+## Tariffs, Timezones & Live Calibration
+
+- **Local Timezone TOU/Spot**: TOU peak/off-peak windows and `dynamic_spot` diurnal curves evaluate hours in your configured IANA timezone (`Settings.timezone`, `ForecastRequest.timezone`, or `--timezone`) via `zoneinfo.ZoneInfo` (or system local timezone when set to `local`), while keeping all output timestamps in explicit `+00:00` UTC ISO8601.
+- **Live HA Tariff Sensors**: When `ha_url`, `ha_token`, and `ha_tariff_entity` are set, ChronosCast queries `/api/states/{ha_tariff_entity}` and extracts interval rates for **Nord Pool** (`raw_today`/`raw_tomorrow` or `today`/`tomorrow`), **Octopus Agile** (`rates`), **Amber Electric** (`forecasts`), **Tibber** (`prices`), and generic HAFO/scalar sensors, falling back cleanly to the selected tariff profile if unreachable.
+- **Realized Calibration Scoring (`/api/calibration/score`)**: `POST /api/calibration/score` (triggered manually via **Score Realized Runs** in the Accuracy tab, or automatically during `CHRONOSCAST_AUTO_PUBLISH=1` background cycles) matches elapsed `forecast_runs` in `calibration.db` against realized Home Assistant actuals (`load_ha_rest` / `load_ha_sqlite`) and records MAE, RMSE, bias, `p10-p90` coverage, and skill vs. `historical_shift`.
 
 ## API Endpoints
 
-- `GET /api/health`: Runtime health, version (`1.0.0`), model, device, CUDA/VRAM status, available models, and tariff profile.
-- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast, active Chronos-3 statements, tariff schedule/summary, HAFO payload, and EMHASS MPC payload.
-- `GET /api/calibration`: Calibration summary vs. `historical_shift`, recent runs, and 24-hour hourly MAE profile.
+- `GET /api/health`: Runtime health, version (`1.0.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, CUDA/VRAM status, available models, and tariff profile.
+- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`), HAFO payload, and EMHASS MPC payload.
+- `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.
+- `POST /api/calibration/score`: Score elapsed stored forecast runs against realized Home Assistant actuals and return `ScoreRunsResponse`.
 - `GET/POST/DELETE /api/scenarios`: Persisted scenario presets CRUD.
 - `GET/PUT /api/settings`: Inspect and persist runtime settings (rejects port `8787`).
 - `POST /api/connections/test`: Probe Home Assistant, EMHASS, Open-Meteo, and Ollama connectivity with latency measurements.

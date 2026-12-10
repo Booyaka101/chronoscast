@@ -34,6 +34,8 @@ from chronoscast.forecaster import get_forecaster
 from chronoscast.ingest_ha import (
     generate_demo_household_df,
     load_ha_history,
+    load_ha_rest,
+    load_ha_sqlite,
     parse_uploaded_csv_bytes,
 )
 from chronoscast.models import (
@@ -51,6 +53,7 @@ from chronoscast.models import (
     PublishHafoRequest,
     SavedScenario,
     SavedScenarioCreate,
+    ScoreRunsResponse,
     SeriesPoint,
     SettingsUpdateRequest,
     StatementRecord,
@@ -63,7 +66,11 @@ from chronoscast.publishers import (
     push_emhass_mpc,
     push_hafo_sensor,
 )
-from chronoscast.tariffs import build_tariff_schedule, evaluate_tariff
+from chronoscast.tariffs import (
+    build_tariff_schedule,
+    evaluate_tariff,
+    extract_ha_tariff_rates,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -267,41 +274,99 @@ def _record_calibration_run(
         logger.debug("Skipping calibration run record: %s", exc)
 
 
-def _fetch_ha_tariff_rates(settings: Settings) -> list[float] | None:
-    """Optionally fetch numeric tariff rates from a configured Home Assistant entity."""
-    if not (settings.ha_url and settings.ha_token and settings.ha_tariff_entity):
-        return None
-    url = f"{settings.ha_url.rstrip('/')}/api/states/{settings.ha_tariff_entity.strip()}"
-    headers = {"Authorization": f"Bearer {settings.ha_token}", "Content-Type": "application/json"}
+def fetch_ha_tariff_rates(
+    settings: Settings,
+    timestamps: list[str],
+    timezone_name: str = "UTC",
+) -> tuple[list[float] | None, str]:
+    """Fetch live tariff rates from a configured Home Assistant sensor entity."""
+    entity_id = (settings.ha_tariff_entity or "").strip()
+    if not (settings.ha_url and settings.ha_token and entity_id) or not timestamps:
+        return None, "profile"
+
+    url = f"{settings.ha_url.rstrip('/')}/api/states/{entity_id}"
+    headers = {
+        "Authorization": f"Bearer {settings.ha_token}",
+        "Content-Type": "application/json",
+    }
     try:
         with httpx.Client(timeout=5.0) as client:
             resp = client.get(url, headers=headers)
             resp.raise_for_status()
             payload = resp.json()
-    except (httpx.HTTPError, ValueError):
-        return None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Failed to fetch HA tariff entity %s: %s", entity_id, exc)
+        return None, "profile"
 
     if not isinstance(payload, dict):
-        return None
-    attrs = payload.get("attributes")
-    if isinstance(attrs, dict):
-        for key in ("rates", "prices", "forecast"):
-            raw = attrs.get(key)
-            if isinstance(raw, list) and raw:
-                extracted: list[float] = []
-                for item in raw:
-                    if isinstance(item, (int, float)):
-                        extracted.append(float(item))
-                    elif isinstance(item, dict):
-                        val = item.get("value") or item.get("import_rate") or item.get("price")
-                        if isinstance(val, (int, float)):
-                            extracted.append(float(val))
-                if extracted:
-                    return extracted
-    try:
-        return [float(payload["state"])]
-    except (KeyError, TypeError, ValueError):
-        return None
+        return None, "profile"
+
+    rates = extract_ha_tariff_rates(payload, timestamps, timezone_name=timezone_name)
+    if not rates:
+        return None, "profile"
+    return rates, f"ha_sensor:{entity_id}"
+
+
+def _has_ha_actuals_source(settings: Settings) -> bool:
+    has_rest = bool(settings.ha_url.strip() and settings.ha_token.strip())
+    has_db = bool(settings.ha_db_path.strip() and Path(settings.ha_db_path).is_file())
+    return has_rest or has_db
+
+
+def _build_ha_actuals_fetcher(settings: Settings):
+    def _fetch(entity_id: str, start_dt: datetime, end_dt: datetime) -> list[SeriesPoint]:
+        now_utc = datetime.now(timezone.utc)
+        start_utc = (
+            start_dt.replace(tzinfo=timezone.utc)
+            if start_dt.tzinfo is None
+            else start_dt.astimezone(timezone.utc)
+        )
+        end_utc = (
+            end_dt.replace(tzinfo=timezone.utc)
+            if end_dt.tzinfo is None
+            else end_dt.astimezone(timezone.utc)
+        )
+        days = max(2, math.ceil((now_utc - start_utc).total_seconds() / 86400.0) + 1)
+
+        df: pd.DataFrame | None = None
+        if settings.ha_db_path.strip() and Path(settings.ha_db_path).is_file():
+            try:
+                df = load_ha_sqlite(
+                    settings.ha_db_path,
+                    entity_id=entity_id,
+                    days=days,
+                    step_minutes=60,
+                )
+            except Exception as exc:
+                logger.debug("HA SQLite actuals lookup failed: %s", exc)
+                df = None
+
+        if (df is None or df.empty) and settings.ha_url.strip() and settings.ha_token.strip():
+            try:
+                df = load_ha_rest(
+                    settings.ha_url,
+                    settings.ha_token,
+                    entity_id=entity_id,
+                    days=days,
+                    step_minutes=60,
+                )
+            except Exception as exc:
+                logger.debug("HA REST actuals lookup failed: %s", exc)
+                df = None
+
+        if df is None or df.empty:
+            return []
+
+        points = _df_to_series_points(df, max_points=max(336, len(df)))
+        margin_start = start_utc.timestamp() - 3600.0
+        margin_end = end_utc.timestamp() + 3600.0
+        return [
+            pt
+            for pt in points
+            if margin_start <= pt.time.timestamp() <= margin_end
+        ]
+
+    return _fetch
 
 
 def _resolve_uploaded_csv_path(
@@ -464,18 +529,20 @@ def run_forecast_pipeline(
     aggregates = _coerce_models(result.get("aggregates") or [], AggregateSummary)
     history = _df_to_series_points(history_df)
 
-    ha_rates = (
-        _fetch_ha_tariff_rates(settings)
-        if (not req.use_demo and settings.ha_tariff_entity)
-        else None
-    )
+    tz_name = (req.timezone or settings.timezone or "UTC").strip() or "UTC"
+    timestamps = [p.time for p in steered]
+    ha_rates, tariff_source = fetch_ha_tariff_rates(settings, timestamps, tz_name)
+    if ha_rates is None and req.tariff_profile == "custom" and req.custom_rates:
+        tariff_source = "custom"
+
     tariff_slots = build_tariff_schedule(
-        timestamps=[p.time for p in steered],
+        timestamps=timestamps,
         profile=req.tariff_profile,
         base_rate=req.tariff_per_kwh,
         export_rate=req.export_tariff_per_kwh,
         custom_rates=req.custom_rates,
         ha_rates=ha_rates,
+        timezone=tz_name,
     )
     tariff_summary = evaluate_tariff(
         steered_load=steered,
@@ -487,6 +554,8 @@ def run_forecast_pipeline(
         currency=settings.currency,
         flat_rate=req.tariff_per_kwh,
         profile=req.tariff_profile,
+        timezone=tz_name,
+        source=tariff_source,
     )
 
     hafo_payload = build_hafo_payload(
@@ -546,8 +615,13 @@ async def _auto_publish_loop(settings: Settings) -> None:
                 standing_charge_per_day=settings.standing_charge_per_day,
                 pv_dampening=settings.pv_dampening,
                 conformal_calibrate=settings.conformal_calibrate,
+                timezone=settings.timezone,
             )
             response = await asyncio.to_thread(run_forecast_pipeline, req, settings)
+            if _has_ha_actuals_source(settings):
+                cal_store = _get_calibration_store(settings)
+                fetcher = _build_ha_actuals_fetcher(settings)
+                await asyncio.to_thread(cal_store.auto_score_pending_runs, fetcher, 10)
             if settings.ha_url and settings.ha_token:
                 await asyncio.to_thread(
                     push_hafo_sensor,
@@ -737,15 +811,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/api/health")
     def get_health() -> dict[str, Any]:
         cfg: Settings = application.state.settings
+        cuda_ok = _cuda_available()
         return {
             "status": "ok",
             "version": __version__,
             "model_id": cfg.model_id,
             "device": _resolve_device_label(cfg),
-            "cuda_available": _cuda_available(),
+            "hardware_mode": "cuda" if cuda_ok else "cpu",
+            "cuda_available": cuda_ok,
             "vram_mb": _cuda_vram_mb(),
             "available_models": list(AVAILABLE_MODELS),
             "tariff_profile": cfg.tariff_profile,
+            "timezone": cfg.timezone,
+            "ha_tariff_entity": cfg.ha_tariff_entity,
             "port": cfg.port,
         }
 
@@ -763,6 +841,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             standing_charge_per_day=cfg.standing_charge_per_day,
             pv_dampening=cfg.pv_dampening,
             conformal_calibrate=cfg.conformal_calibrate,
+            timezone=cfg.timezone,
         )
         response = run_forecast_pipeline(demo_req, cfg)
         application.state.demo_cache = response
@@ -811,6 +890,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ],
             "hourly_profile": store.hourly_error_profile(entity_id),
         }
+
+    @application.post("/api/calibration/score", response_model=ScoreRunsResponse)
+    def score_calibration_runs() -> ScoreRunsResponse:
+        cfg: Settings = application.state.settings
+        store = _get_calibration_store(cfg)
+        if not _has_ha_actuals_source(cfg):
+            _, pending_count = store.auto_score_pending_runs(
+                lambda *_args: [],
+                max_runs=0,
+            )
+            summary, _ = get_calibration_summary_and_runs(
+                store, limit=20, scored_only=True
+            )
+            return ScoreRunsResponse(
+                scored_count=0,
+                pending_count=pending_count,
+                detail=(
+                    "Configure Home Assistant URL/token or Recorder DB in Settings "
+                    "to score live runs against realized actuals."
+                ),
+                summary=summary,
+            )
+
+        fetcher = _build_ha_actuals_fetcher(cfg)
+        scored_count, pending_count = store.auto_score_pending_runs(
+            fetcher, max_runs=10
+        )
+        summary, _ = get_calibration_summary_and_runs(
+            store, limit=20, scored_only=True
+        )
+        if scored_count > 0:
+            detail = f"Scored {scored_count} realized forecast run(s); {pending_count} pending."
+        elif pending_count > 0:
+            detail = (
+                f"0 runs eligible for scoring yet ({pending_count} pending "
+                "horizon completion or actuals)."
+            )
+        else:
+            detail = "All live forecast runs are scored."
+        return ScoreRunsResponse(
+            scored_count=scored_count,
+            pending_count=pending_count,
+            detail=detail,
+            summary=summary,
+        )
 
     @application.get("/api/scenarios", response_model=list[SavedScenario])
     def list_scenarios() -> list[SavedScenario]:

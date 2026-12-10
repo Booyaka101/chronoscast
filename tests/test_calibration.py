@@ -217,3 +217,72 @@ def test_scored_only_filter_and_positive_demo_backtest_skill(tmp_path: Path) -> 
     assert all(r.mae is not None for r in scored_runs)
     assert len(all_runs) == len(scored_runs) + 1
     assert any(r.id == unscored_id and r.mae is None for r in all_runs)
+
+
+def test_auto_score_pending_runs_scores_elapsed_and_skips_future(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "auto_score.db")
+    base = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+    hist = [SeriesPoint(time=base + timedelta(hours=i), value=1.2) for i in range(48)]
+
+    elapsed_fc = [
+        ForecastPoint(
+            time=(base + timedelta(hours=48 + i)).isoformat(),
+            p10=1.0,
+            p25=1.1,
+            p50=1.3,
+            p75=1.5,
+            p90=1.6,
+        )
+        for i in range(4)
+    ]
+    future_fc = [
+        ForecastPoint(
+            time=(base + timedelta(hours=120 + i)).isoformat(),
+            p10=1.0,
+            p25=1.1,
+            p50=1.3,
+            p75=1.5,
+            p90=1.6,
+        )
+        for i in range(4)
+    ]
+
+    elapsed_id = store.record_run(
+        entity_id="sensor.home_power",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=4,
+        forecast=elapsed_fc,
+        history=hist,
+    )
+    future_id = store.record_run(
+        entity_id="sensor.home_power",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=4,
+        forecast=future_fc,
+        history=hist,
+    )
+
+    now_cutoff = base + timedelta(hours=60)
+    fetched_calls: list[tuple[str, datetime, datetime]] = []
+
+    def fake_fetch_actuals(entity_id: str, start_dt: datetime, end_dt: datetime) -> list[SeriesPoint]:
+        fetched_calls.append((entity_id, start_dt, end_dt))
+        return [
+            SeriesPoint(time=base + timedelta(hours=48 + i), value=1.4)
+            for i in range(4)
+        ]
+
+    scored_count, remaining = store.auto_score_pending_runs(
+        fake_fetch_actuals, max_runs=10, now_utc=now_cutoff
+    )
+    assert scored_count == 1
+    assert remaining == 1
+    assert len(fetched_calls) == 1
+
+    scored_runs = store.get_summary(limit=10, scored_only=True)
+    assert [r.id for r in scored_runs] == [elapsed_id]
+    assert scored_runs[0].mae == pytest.approx(0.1)
+
+    all_runs = store.get_summary(limit=10, scored_only=False)
+    future_row = next(r for r in all_runs if r.id == future_id)
+    assert future_row.mae is None

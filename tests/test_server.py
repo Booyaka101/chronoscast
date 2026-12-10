@@ -60,6 +60,9 @@ def test_health_and_dashboard_html(test_client: TestClient) -> None:
     assert health["version"] == "1.0.0"
     assert health["model_id"] == "amazon/chronos-3-tiny"
     assert health["device"] == "cpu"
+    assert health["hardware_mode"] in {"cpu", "cuda"}
+    assert health["timezone"] == "UTC"
+    assert "ha_tariff_entity" in health
     assert health["port"] == 8790
     assert health["tariff_profile"] == "tou_peak_offpeak"
     assert "amazon/chronos-3-base" in health["available_models"]
@@ -397,3 +400,151 @@ def test_ha_snippet_and_connections_test_endpoints(
     assert targets["open_meteo"]["ok"] is True
     assert targets["ollama"]["ok"] is False
     assert targets["ollama"]["status"] == "unreachable"
+
+
+def test_timezone_settings_and_live_ha_tariff_sensor_fetch(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put_resp = test_client.put(
+        "/api/settings",
+        json={
+            "timezone": "Australia/Sydney",
+            "ha_url": "http://127.0.0.1:8123",
+            "ha_token": "secret-token",
+            "ha_tariff_entity": "sensor.amber_general_price",
+        },
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["timezone"] == "Australia/Sydney"
+    assert put_resp.json()["ha_tariff_entity"] == "sensor.amber_general_price"
+
+    health = test_client.get("/api/health").json()
+    assert health["timezone"] == "Australia/Sydney"
+    assert health["ha_tariff_entity"] == "sensor.amber_general_price"
+
+    # Mock HA Amber Electric tariff state endpoint
+    class _HaTariffResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            base = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            return {
+                "entity_id": "sensor.amber_general_price",
+                "state": "0.19",
+                "attributes": {
+                    "forecasts": [
+                        {
+                            "start_time": (base + timedelta(hours=i)).isoformat(),
+                            "end_time": (base + timedelta(hours=i + 1)).isoformat(),
+                            "per_kwh": round(0.11 + (i % 4) * 0.05, 4),
+                        }
+                        for i in range(48)
+                    ]
+                },
+            }
+
+    class _FakeHaClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _ = (args, kwargs)
+
+        def __enter__(self) -> "_FakeHaClient":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def get(self, url: str, headers=None, params=None) -> _HaTariffResp:
+            _ = (headers, params)
+            if "/api/history/period/" in url:
+                raise httpx.ConnectError("No live history server in test")
+            assert url.endswith("/api/states/sensor.amber_general_price")
+            return _HaTariffResp()
+
+    monkeypatch.setattr(server_mod.httpx, "Client", _FakeHaClient)
+
+    fc_resp = test_client.post(
+        "/api/forecast",
+        json={
+            "entity_id": "sensor.home_power",
+            "pv_entity_id": None,
+            "horizon_hours": 24,
+            "step_minutes": 60,
+            "timezone": "Australia/Sydney",
+            "use_demo": True,
+        },
+    )
+    assert fc_resp.status_code == 200
+    fc = fc_resp.json()
+    assert fc["tariff"]["timezone"] == "Australia/Sydney"
+    assert fc["tariff"]["source"] == "ha_sensor:sensor.amber_general_price"
+    assert len(fc["tariff"]["slots"]) == 24
+    assert {s["import_rate"] for s in fc["tariff"]["slots"]} <= {0.11, 0.16, 0.21, 0.26}
+
+
+def test_calibration_score_endpoint_demo_and_ha_sqlite(
+    test_client: TestClient, ha_sqlite_db: Path, tmp_path: Path
+) -> None:
+    # 1. Demo mode (no HA URL/token/DB configured) returns guidance with scored_count=0
+    demo_score = test_client.post("/api/calibration/score")
+    assert demo_score.status_code == 200
+    demo_body = demo_score.json()
+    assert demo_body["scored_count"] == 0
+    assert "Configure Home Assistant" in demo_body["detail"]
+
+    # 2. Configure ha_db_path pointing to ha_sqlite_db (2026-03-06..2026-03-13) and record an elapsed run
+    put_resp = test_client.put(
+        "/api/settings",
+        json={"ha_db_path": str(ha_sqlite_db)},
+    )
+    assert put_resp.status_code == 200
+
+    store = CalibrationStore(tmp_path / "calibration.db")
+    elapsed_start = datetime(2026, 3, 7, 0, 0, 0, tzinfo=timezone.utc)
+    elapsed_fc = [
+        ForecastPoint(
+            time=(elapsed_start + timedelta(hours=i)).isoformat(),
+            p10=1.0,
+            p25=1.1,
+            p50=1.25,
+            p75=1.4,
+            p90=1.6,
+        )
+        for i in range(6)
+    ]
+    store.record_run(
+        entity_id="sensor.home_power",
+        model_id="amazon/chronos-3-tiny",
+        horizon_hours=6,
+        forecast=elapsed_fc,
+        history=[
+            SeriesPoint(time=elapsed_start - timedelta(hours=24 - i), value=1.2)
+            for i in range(24)
+        ],
+    )
+
+    live_score = test_client.post("/api/calibration/score")
+    assert live_score.status_code == 200
+    body = live_score.json()
+    assert body["scored_count"] == 1
+    assert body["pending_count"] == 0
+    assert body["summary"] is not None
+    assert body["summary"]["mae"] >= 0.0
+
+
+def test_cpu_docker_packaging_files() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    dockerfile = (repo_root / "Dockerfile.cpu").read_text(encoding="utf-8")
+    compose = (repo_root / "docker-compose.cpu.yml").read_text(encoding="utf-8")
+
+    assert "https://download.pytorch.org/whl/cpu" in dockerfile
+    assert "CHRONOSCAST_DEVICE=cpu" in dockerfile
+    assert "amazon/chronos-3-tiny" in dockerfile
+    assert "EXPOSE 8790" in dockerfile
+    assert "--port" in dockerfile and "8790" in dockerfile
+
+    assert "Dockerfile.cpu" in compose
+    assert "8790:8790" in compose
+    assert "./data:/app/data" in compose
+    assert "nvidia" not in compose.lower()
+    assert "gpus" not in compose.lower()
