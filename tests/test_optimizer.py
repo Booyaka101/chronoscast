@@ -443,3 +443,76 @@ def test_mpc_server_endpoints_and_503_when_unavailable(
     )
     assert resp_503.status_code == 503
     assert "chronoscast[mpc]" in resp_503.json()["detail"]
+
+
+@pytest.mark.parametrize("step_minutes", [15, 30, 60])
+def test_mpc_unit_consistency_across_step_minutes(step_minutes: int) -> None:
+    steps = int(6 * 60 / step_minutes)
+    base = datetime(2026, 6, 15, 0, 0, 0, tzinfo=timezone.utc)
+    load_pts = [
+        ForecastPoint(
+            time=(base + timedelta(minutes=i * step_minutes)).isoformat(),
+            p10=2.0,
+            p25=2.0,
+            p50=2.0,
+            p75=2.0,
+            p90=2.0,
+        )
+        for i in range(steps)
+    ]
+    slots = [
+        TariffSlot(time=pt.time, import_rate=0.50, export_rate=0.10, tier="standard")
+        for pt in load_pts
+    ]
+    schedule = optimize_mpc_schedule(
+        load_pts,
+        tariff_slots=slots,
+        step_minutes=step_minutes,
+        config=MpcConfig(
+            battery_capacity_kwh=0.0,
+            uncertainty_mode="expected",
+            ev=EvChargingConfig(
+                enabled=True,
+                battery_capacity_kwh=40.0,
+                initial_soc=0.5,
+                target_soc=0.75,
+                max_charge_kw=10.0,
+                efficiency=1.0,
+            ),
+        ),
+    )
+    # 2.0 kW * 6h = 12.0 kWh base load + 10.0 kWh EV = 22.0 kWh at $0.50/kWh = $11.00.
+    assert schedule.total_ev_charge_kwh == pytest.approx(10.0, abs=1e-3)
+    assert schedule.total_grid_import_kwh == pytest.approx(22.0, abs=1e-3)
+    assert schedule.optimized_cost == pytest.approx(11.0, abs=1e-3)
+
+
+def test_mpc_infeasible_ev_min_charge_and_negative_export_tariff() -> None:
+    load_pts, _, _ = _build_synthetic_mpc_inputs(hours=6)
+    with pytest.raises(ValueError, match="infeasible|Infeasible"):
+        optimize_mpc_schedule(
+            load_pts,
+            config=MpcConfig(
+                ev=EvChargingConfig(
+                    enabled=True,
+                    battery_capacity_kwh=10.0,
+                    initial_soc=0.0,
+                    target_soc=0.1,
+                    max_charge_kw=7.4,
+                    min_charge_kw=5.0,
+                    efficiency=1.0,
+                    arrival_step=0,
+                    departure_step=6,
+                )
+            ),
+        )
+
+    neg_slots = [
+        TariffSlot(time=pt.time, import_rate=-0.30, export_rate=-0.20, tier="plunge")
+        for pt in load_pts
+    ]
+    res = optimize_mpc_schedule(load_pts, tariff_slots=neg_slots)
+    assert res.status == "optimal"
+    for step in res.steps:
+        assert not (step.grid_import_kw > 1e-4 and step.grid_export_kw > 1e-4)
+        assert not (step.battery_charge_kw > 1e-4 and step.battery_discharge_kw > 1e-4)
