@@ -260,6 +260,8 @@ def _normalize_onnx_quantile_output(
     prediction_length: int,
 ) -> np.ndarray:
     """Normalize an ONNX forecast tensor into a monotonic (Q, H) float64 quantile array."""
+    if prediction_length <= 0:
+        raise ValueError("prediction_length must be a positive integer.")
     arr = np.asarray(raw_output, dtype=np.float64)
     if arr.ndim == 3 and arr.shape[0] == 1:
         arr = arr[0]
@@ -408,6 +410,8 @@ class OnnxQuantizedPipelineAdapter:
         """Run quantized ONNX session inference and return a Chronos-compatible prediction DataFrame."""
         if df.empty:
             raise ValueError("Input df must not be empty.")
+        if prediction_length <= 0:
+            raise ValueError("prediction_length must be a positive integer.")
         item_id = str(df["item_id"].iloc[0]) if "item_id" in df.columns else "home_load"
         context = self._build_context_tensor(df, target)
         declared_inputs = _session_input_names(self.session)
@@ -734,6 +738,8 @@ class ChronosForecaster:
         inference_backend: str | None = None,
     ) -> dict[str, Any]:
         """Run baseline, text-steered, optional PV, and aggregate energy forecasts."""
+        if prediction_length <= 0:
+            raise ValueError("prediction_length must be a positive integer.")
         t0 = time.perf_counter()
         clamped_pv_dampening = max(0.1, min(1.5, float(pv_dampening)))
         applied_margin = max(0.0, float(conformal_margin))

@@ -9,6 +9,7 @@ description = "Local RTX 4090 text-steered household load, solar, and tariff for
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+authors = [{ name = "Christo Bosch", email = "cbosch101@gmail.com" }]
 dependencies = [
     "chronos-forecasting>=3.0.0",
     "fastapi>=0.115.0",

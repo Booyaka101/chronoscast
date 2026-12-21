@@ -13,6 +13,11 @@ Existing Home Assistant energy forecasting tools leave gaps when household sched
 
 ChronosCast pairs zero-shot probabilistic Chronos-3 forecasting with Open-Meteo weather covariates, tariff-aware net bill optimization, and plain-English scenario steering on your own machine.
 
+## What's New in v1.1.0
+
+- **Built-in HiGHS Chance-Constrained MILP MPC Optimizer (`optimizer.py`)**: Schedules home batteries, EV charging deadlines, and binary or continuous heat-pump/deferrable loads over calibrated `p10`/`p50`/`p90` quantiles with strict binary charge/discharge and grid import/export exclusivity under negative tariffs, optional `chronoscast[mpc]` dependency degradation (`HTTP 503` when SciPy is absent), dedicated `POST /api/optimize/mpc`, opt-in `ForecastRequest.mpc_config`, and Home Assistant sensor, MQTT + Discovery, and EMHASS schedule exporters.
+- **Opt-in Quantized ONNX/INT8 Edge Adapter (`forecaster.py`, `translator.py`)**: Lightweight `OnnxQuantizedPipelineAdapter` and `OnnxQuantizedTextEncoder` (`CHRONOSCAST_INFERENCE_BACKEND=onnx_int8`) with lazy optional `chronoscast[onnx]` imports, deterministic hashing tokenization, statement-hint steering fallback, and runtime footprint diagnostics.
+
 ## What's New in v1.0.0
 
 - **Flagship Web Dashboard**: System-aware Dark and Light theme toggle (`color-scheme: light dark`), native `<dialog>` settings and connection-test modal, "Now vs. Next" hero strip (current tier, plunge pricing alerts, cheapest 3-hour charge window, next peak alert, and net bill savings vs. flat rate), and an interactive dual-axis inline SVG fan chart with nested `p25-p75` (50%) and `p10-p90` (80%) ribbons, PV, net grid flow, tariff overlay, and shaded Chronos-3 statement bands.

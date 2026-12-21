@@ -328,3 +328,28 @@ def test_onnx_graceful_degradation_without_onnxruntime_and_server_503(
     )
     assert resp.status_code == 503
     assert "chronoscast[onnx]" in resp.json()["detail"]
+
+
+def test_onnx_adapter_and_forecaster_reject_non_positive_prediction_length(
+    synthetic_history_df: pd.DataFrame,
+    offline_weather_df: pd.DataFrame,
+) -> None:
+    session = _MockOnnxForecastSession(horizon=12)
+    adapter = OnnxQuantizedPipelineAdapter(session=session)
+    df = synthetic_history_df.rename(columns={"value": "target"}).copy()
+    df["item_id"] = "home_load"
+
+    for bad_len in (0, -4):
+        with pytest.raises(ValueError, match="prediction_length"):
+            adapter.predict_df(df, prediction_length=bad_len)
+        with pytest.raises(ValueError, match="prediction_length"):
+            adapter.predict_df(df, prediction_length=bad_len, aggregation="sum")
+
+    fc = ChronosForecaster(onnx_pipeline=adapter)
+    with pytest.raises(ValueError, match="prediction_length"):
+        fc.forecast(
+            history_df=synthetic_history_df,
+            weather_df=offline_weather_df,
+            prediction_length=0,
+            inference_backend="onnx_int8",
+        )
