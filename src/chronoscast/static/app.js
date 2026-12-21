@@ -409,7 +409,7 @@
     els.statusPillText.textContent = `${devLabel} · ${modelShort} · ${latLabel}`;
 
     els.popHealth.textContent = "Ready";
-    els.popVersion.textContent = `v${health.version || "1.0.0"}`;
+    els.popVersion.textContent = `v${health.version || "1.1.0"}`;
     els.popModel.textContent = fc?.model_id || health.model_id || "--";
     els.popDevice.textContent = health.cuda_available ? `${devLabel} (RTX)` : devLabel;
     const vram = fc?.vram_mb ?? health.vram_mb;

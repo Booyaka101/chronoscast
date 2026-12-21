@@ -30,7 +30,11 @@ from chronoscast import __version__
 from chronoscast.calibration import CalibrationStore, run_real_chronos_backtest
 from chronoscast.config import Settings, get_settings, save_settings
 from chronoscast.covariates import fetch_ha_calendar_events, fetch_weather_covariates
-from chronoscast.forecaster import get_forecaster
+from chronoscast.forecaster import (
+    OnnxRuntimeUnavailableError,
+    get_forecaster,
+    is_onnx_runtime_available,
+)
 from chronoscast.ingest_ha import (
     generate_demo_household_df,
     load_ha_history,
@@ -53,6 +57,8 @@ from chronoscast.models import (
     ForecastPoint,
     ForecastRequest,
     ForecastResponse,
+    MpcScheduleResult,
+    OptimizeMpcRequest,
     PublishEmhassRequest,
     PublishHafoRequest,
     SavedScenario,
@@ -63,9 +69,17 @@ from chronoscast.models import (
     StatementRecord,
     WeatherSummary,
 )
+from chronoscast.optimizer import (
+    OptimizerUnavailableError,
+    is_mpc_available,
+    optimize_mpc_schedule,
+)
 from chronoscast.publishers import (
     build_emhass_payload,
+    build_emhass_schedule_payload,
+    build_ha_mpc_sensor_payload,
     build_hafo_payload,
+    build_mqtt_mpc_payload,
     generate_ha_yaml_snippet,
     push_emhass_mpc,
     push_hafo_sensor,
@@ -650,10 +664,12 @@ def run_forecast_pipeline(
         pv_history_df=pv_history_df,
         pv_dampening=req.pv_dampening,
         conformal_margin=conformal_margin,
+        inference_backend=req.inference_backend,
     )
 
     model_id = str(result.get("model_id") or req.model_id or settings.model_id)
     device = str(result.get("device") or _resolve_device_label(settings))
+    inference_backend = str(result.get("inference_backend") or settings.inference_backend or "torch")
     inference_seconds = float(result.get("inference_seconds") or 0.0)
     raw_vram = result.get("vram_mb")
     vram_mb = float(raw_vram) if raw_vram is not None else None
@@ -699,11 +715,23 @@ def run_forecast_pipeline(
         source=tariff_source,
     )
 
+    mpc_schedule: MpcScheduleResult | None = None
+    if req.mpc_config is not None:
+        mpc_schedule = optimize_mpc_schedule(
+            load_forecast=steered,
+            pv_forecast=pv_forecast or None,
+            tariff_slots=tariff_slots,
+            step_minutes=req.step_minutes,
+            config=req.mpc_config,
+            currency=settings.currency,
+        )
+
     hafo_payload = build_hafo_payload(
         entity_id=_hafo_entity_for(req.entity_id),
         source_entity=req.entity_id,
         forecast=steered,
         tariff_summary=tariff_summary,
+        mpc_schedule=mpc_schedule,
     )
     emhass_payload = build_emhass_payload(
         load_forecast=steered,
@@ -717,6 +745,7 @@ def run_forecast_pipeline(
         entity_id=req.entity_id,
         model_id=model_id,
         device=device,
+        inference_backend=inference_backend,
         inference_seconds=round(inference_seconds, 4),
         step_minutes=req.step_minutes,
         horizon_hours=req.horizon_hours,
@@ -732,6 +761,7 @@ def run_forecast_pipeline(
         weather=weather_summary,
         hafo_payload=hafo_payload,
         emhass_payload=emhass_payload,
+        mpc_schedule=mpc_schedule,
         calibration=(
             cal_summary
             if cal_summary is None or isinstance(cal_summary, CalibrationMetrics)
@@ -980,6 +1010,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "timezone": cfg.timezone,
             "ha_tariff_entity": cfg.ha_tariff_entity,
             "ha_pv_forecast_entity": cfg.ha_pv_forecast_entity,
+            "inference_backend": cfg.inference_backend,
+            "mpc_available": is_mpc_available(),
+            "onnx_available": is_onnx_runtime_available(),
             "port": cfg.port,
         }
 
@@ -1008,10 +1041,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg: Settings = application.state.settings
         try:
             return run_forecast_pipeline(req, cfg)
+        except (OptimizerUnavailableError, OnnxRuntimeUnavailableError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/optimize/mpc")
+    def post_optimize_mpc(req: OptimizeMpcRequest) -> dict[str, Any]:
+        cfg: Settings = application.state.settings
+        try:
+            if req.load_forecast:
+                load_fc = req.load_forecast
+                pv_fc = req.pv_forecast or None
+                step_minutes = req.step_minutes
+                tariff_slots = req.tariff_slots or build_tariff_schedule(
+                    timestamps=[p.time for p in load_fc],
+                    profile=req.tariff_profile,
+                    base_rate=req.tariff_per_kwh,
+                    export_rate=req.export_tariff_per_kwh,
+                    custom_rates=req.custom_rates,
+                    timezone=req.timezone or cfg.timezone,
+                )
+            elif req.forecast_request is not None:
+                fc_req = req.forecast_request.model_copy(update={"mpc_config": None})
+                fc_resp = run_forecast_pipeline(fc_req, cfg)
+                load_fc = fc_resp.steered
+                pv_fc = fc_resp.pv_forecast or None
+                step_minutes = fc_resp.step_minutes
+                tariff_slots = fc_resp.tariff.slots if fc_resp.tariff else []
+            else:
+                raise ValueError("Provide either load_forecast or forecast_request.")
+
+            schedule = optimize_mpc_schedule(
+                load_forecast=load_fc,
+                pv_forecast=pv_fc,
+                tariff_slots=tariff_slots,
+                step_minutes=step_minutes,
+                config=req.mpc_config,
+                currency=req.currency or cfg.currency,
+            )
+        except (OptimizerUnavailableError, OnnxRuntimeUnavailableError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "schedule": schedule.model_dump(),
+            "ha_sensor_payload": build_ha_mpc_sensor_payload(schedule).model_dump(),
+            "mqtt_payload": build_mqtt_mpc_payload(schedule),
+            "emhass_schedule": build_emhass_schedule_payload(schedule, scale_to_watts=True),
+        }
 
     @application.get("/api/calibration")
     def get_calibration(

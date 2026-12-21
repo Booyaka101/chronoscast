@@ -141,6 +141,9 @@ class SettingsUpdateRequest(BaseModel):
     ha_tariff_entity: str | None = None
     ha_pv_forecast_entity: str | None = None
     timezone: str | None = None
+    inference_backend: str | None = None
+    onnx_model_path: str | None = None
+    onnx_quantization: str | None = None
 
 
 class AggregateSummary(BaseModel):
@@ -243,6 +246,91 @@ class BacktestResponse(BaseModel):
     runs: list[CalibrationRunSummary] = Field(default_factory=list)
 
 
+class EvChargingConfig(BaseModel):
+    enabled: bool = True
+    battery_capacity_kwh: float = Field(default=60.0, gt=0.0)
+    initial_soc: float = Field(default=0.3, ge=0.0, le=1.0)
+    target_soc: float = Field(default=0.8, ge=0.0, le=1.0)
+    max_charge_kw: float = Field(default=7.4, gt=0.0)
+    min_charge_kw: float = Field(default=0.0, ge=0.0)
+    efficiency: float = Field(default=0.92, gt=0.0, le=1.0)
+    arrival_step: int = Field(default=0, ge=0)
+    departure_step: int | None = Field(default=None, ge=1)
+
+
+class DeferrableLoadConfig(BaseModel):
+    name: str = "heat_pump"
+    power_kw: float = Field(default=2.5, gt=0.0)
+    duration_steps: int = Field(default=3, ge=1)
+    required_kwh: float | None = Field(default=None, gt=0.0)
+    window_start_step: int = Field(default=0, ge=0)
+    window_end_step: int | None = Field(default=None, ge=1)
+    is_binary: bool = True
+
+
+class MpcConfig(BaseModel):
+    battery_capacity_kwh: float = Field(default=13.5, ge=0.0)
+    soc_init: float = Field(default=0.5, ge=0.0, le=1.0)
+    soc_min: float = Field(default=0.1, ge=0.0, le=1.0)
+    soc_max: float = Field(default=0.95, ge=0.0, le=1.0)
+    soc_final_min: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_charge_kw: float = Field(default=5.0, ge=0.0)
+    max_discharge_kw: float = Field(default=5.0, ge=0.0)
+    charge_efficiency: float = Field(default=0.95, gt=0.0, le=1.0)
+    discharge_efficiency: float = Field(default=0.95, gt=0.0, le=1.0)
+    cycle_cost_per_kwh: float = Field(default=0.02, ge=0.0)
+    max_grid_import_kw: float = Field(default=15.0, gt=0.0)
+    max_grid_export_kw: float = Field(default=10.0, ge=0.0)
+    uncertainty_mode: Literal["expected", "chance_constrained", "worst_case"] = "chance_constrained"
+    chance_alpha: float = Field(default=0.8, ge=0.0, le=1.0)
+    reserve_cap_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
+    ev: EvChargingConfig | None = None
+    deferrable_loads: list[DeferrableLoadConfig] = Field(default_factory=list)
+
+
+class MpcStepSchedule(BaseModel):
+    time: str
+    load_kw: float
+    pv_kw: float
+    grid_import_kw: float
+    grid_export_kw: float
+    battery_charge_kw: float
+    battery_discharge_kw: float
+    battery_net_kw: float
+    soc: float
+    reserve_margin_kwh: float = 0.0
+    ev_charge_kw: float = 0.0
+    deferrable_kw: dict[str, float] = Field(default_factory=dict)
+    import_rate: float = 0.0
+    export_rate: float = 0.0
+
+
+class MpcScheduleResult(BaseModel):
+    status: str
+    solver: str = "scipy-highs-milp"
+    uncertainty_mode: str = "chance_constrained"
+    chance_alpha: float = 0.8
+    step_minutes: int = 60
+    horizon_steps: int
+    solve_seconds: float
+    currency: str = "USD"
+    optimized_cost: float
+    baseline_cost: float
+    savings: float
+    total_grid_import_kwh: float
+    total_grid_export_kwh: float
+    total_battery_charge_kwh: float
+    total_battery_discharge_kwh: float
+    total_ev_charge_kwh: float = 0.0
+    total_deferrable_kwh: float = 0.0
+    min_soc: float
+    max_soc: float
+    final_soc: float
+    max_reserve_kwh: float = 0.0
+    reserve_shortfall_kwh: float = 0.0
+    steps: list[MpcStepSchedule] = Field(default_factory=list)
+
+
 class ForecastRequest(BaseModel):
     entity_id: str = "sensor.home_power"
     pv_entity_id: str | None = "sensor.solar_power"
@@ -251,6 +339,7 @@ class ForecastRequest(BaseModel):
     scenario_text: str = ""
     calendar_events: list[str] = Field(default_factory=list)
     model_id: str | None = None
+    inference_backend: Literal["torch", "onnx_int8"] | None = None
     include_quantiles: bool = False
     tariff_per_kwh: float = Field(default=0.28, ge=0.0)
     tariff_profile: str = "tou_peak_offpeak"
@@ -265,12 +354,29 @@ class ForecastRequest(BaseModel):
     use_demo: bool = True
     latitude: float | None = None
     longitude: float | None = None
+    mpc_config: MpcConfig | None = None
+
+
+class OptimizeMpcRequest(BaseModel):
+    load_forecast: list[ForecastPoint] = Field(default_factory=list)
+    pv_forecast: list[ForecastPoint] = Field(default_factory=list)
+    tariff_slots: list[TariffSlot] = Field(default_factory=list)
+    step_minutes: int = Field(default=60, ge=15, le=60)
+    tariff_profile: str = "tou_peak_offpeak"
+    tariff_per_kwh: float = Field(default=0.28, ge=0.0)
+    export_tariff_per_kwh: float = Field(default=0.08, ge=0.0)
+    custom_rates: list[float] | None = None
+    timezone: str = "UTC"
+    currency: str | None = None
+    mpc_config: MpcConfig = Field(default_factory=MpcConfig)
+    forecast_request: ForecastRequest | None = None
 
 
 class ForecastResponse(BaseModel):
     entity_id: str
     model_id: str
     device: str
+    inference_backend: str = "torch"
     inference_seconds: float
     step_minutes: int
     horizon_hours: int
@@ -286,6 +392,7 @@ class ForecastResponse(BaseModel):
     weather: WeatherSummary
     hafo_payload: HafoSensorPayload
     emhass_payload: EmhassMpcPayload
+    mpc_schedule: MpcScheduleResult | None = None
     calibration: CalibrationMetrics | None = None
     vram_mb: float | None = None
     pv_dampening: float = 1.0

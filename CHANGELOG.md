@@ -5,6 +5,12 @@ All notable changes to ChronosCast are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- Built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimizer (`src/chronoscast/optimizer.py`) over calibrated `p10`/`p50`/`p90` quantiles with strict binary charge/discharge and grid import/export exclusivity, optional `chronoscast[mpc]` dependency degradation (HTTP `503` when SciPy is absent), opt-in `ForecastRequest.mpc_config` / `ForecastResponse.mpc_schedule`, dedicated `POST /api/optimize/mpc` endpoint, and Home Assistant sensor, MQTT + Discovery, and EMHASS schedule exporters (`publishers.py`).
+- Opt-in quantized ONNX/INT8 lightweight backend adapter hook (`OnnxQuantizedPipelineAdapter`, `OnnxQuantizedTextEncoder`, `create_onnx_session`, `LocalTextTranslator.from_onnx`) in `forecaster.py` and `translator.py` with lazy optional `chronoscast[onnx]` dependency import, injectable mock/session support, deterministic hashing tokenization, optional ONNX text embedding steering or deterministic statement-hint fallback, and edge footprint diagnostics.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added

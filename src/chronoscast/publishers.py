@@ -12,6 +12,7 @@ from chronoscast.models import (
     EmhassMpcPayload,
     ForecastPoint,
     HafoSensorPayload,
+    MpcScheduleResult,
     TariffSlot,
     TariffSummary,
 )
@@ -50,6 +51,7 @@ def build_hafo_payload(
     forecast: list[ForecastPoint],
     unit: str = "kW",
     tariff_summary: TariffSummary | None = None,
+    mpc_schedule: MpcScheduleResult | None = None,
 ) -> HafoSensorPayload:
     """Build a Home Assistant sensor payload compatible with HAFO/HAEO consumers."""
     utc_now_iso = datetime.now(timezone.utc).isoformat()
@@ -97,7 +99,178 @@ def build_hafo_payload(
                 else None
             ),
         }
+    if mpc_schedule is not None:
+        attributes["mpc_schedule"] = _summarize_mpc_schedule(mpc_schedule)
     return HafoSensorPayload(entity_id=entity_id, state=state, attributes=attributes)
+
+
+def _battery_action_label(battery_net_kw: float) -> str:
+    if battery_net_kw > 1e-3:
+        return "discharge"
+    if battery_net_kw < -1e-3:
+        return "charge"
+    return "idle"
+
+
+def _summarize_mpc_schedule(schedule: MpcScheduleResult) -> dict[str, Any]:
+    first_step = schedule.steps[0] if schedule.steps else None
+    return {
+        "status": schedule.status,
+        "solver": schedule.solver,
+        "uncertainty_mode": schedule.uncertainty_mode,
+        "chance_alpha": schedule.chance_alpha,
+        "currency": schedule.currency,
+        "optimized_cost": schedule.optimized_cost,
+        "baseline_cost": schedule.baseline_cost,
+        "savings": schedule.savings,
+        "min_soc": schedule.min_soc,
+        "max_soc": schedule.max_soc,
+        "final_soc": schedule.final_soc,
+        "max_reserve_kwh": schedule.max_reserve_kwh,
+        "reserve_shortfall_kwh": schedule.reserve_shortfall_kwh,
+        "current_action": _battery_action_label(first_step.battery_net_kw) if first_step else "idle",
+        "steps": [step.model_dump() for step in schedule.steps],
+    }
+
+
+def build_ha_mpc_sensor_payload(
+    schedule: MpcScheduleResult,
+    entity_id: str = "sensor.chronoscast_mpc_schedule",
+    unit: str = "kW",
+) -> HafoSensorPayload:
+    """Build a Home Assistant sensor payload representing the optimized MPC battery/EV/heat-pump plan."""
+    utc_now_iso = datetime.now(timezone.utc).isoformat()
+    first = schedule.steps[0] if schedule.steps else None
+    state = round(first.battery_net_kw, 4) if first is not None else 0.0
+
+    deferrable_names: list[str] = []
+    if schedule.steps:
+        deferrable_names = sorted(schedule.steps[0].deferrable_kw.keys())
+
+    attributes: dict[str, Any] = {
+        "last_schedule_update": utc_now_iso,
+        "unit_of_measurement": unit,
+        "status": schedule.status,
+        "solver": schedule.solver,
+        "uncertainty_mode": schedule.uncertainty_mode,
+        "chance_alpha": schedule.chance_alpha,
+        "currency": schedule.currency,
+        "current_action": _battery_action_label(state),
+        "optimized_cost": schedule.optimized_cost,
+        "baseline_cost": schedule.baseline_cost,
+        "savings": schedule.savings,
+        "min_soc": schedule.min_soc,
+        "max_soc": schedule.max_soc,
+        "final_soc": schedule.final_soc,
+        "max_reserve_kwh": schedule.max_reserve_kwh,
+        "reserve_shortfall_kwh": schedule.reserve_shortfall_kwh,
+        "battery_schedule": [
+            {
+                "time": s.time,
+                "battery_net_kw": s.battery_net_kw,
+                "charge_kw": s.battery_charge_kw,
+                "discharge_kw": s.battery_discharge_kw,
+            }
+            for s in schedule.steps
+        ],
+        "soc_schedule": [{"time": s.time, "soc": s.soc} for s in schedule.steps],
+        "ev_schedule": [{"time": s.time, "kw": s.ev_charge_kw} for s in schedule.steps],
+        "deferrable_schedules": {
+            name: [{"time": s.time, "kw": s.deferrable_kw.get(name, 0.0)} for s in schedule.steps]
+            for name in deferrable_names
+        },
+    }
+    return HafoSensorPayload(entity_id=entity_id, state=state, attributes=attributes)
+
+
+def build_mqtt_mpc_payload(
+    schedule: MpcScheduleResult,
+    topic_prefix: str = "chronoscast/mpc",
+) -> dict[str, Any]:
+    """Build MQTT topics, state/schedule JSON messages, and HA MQTT Discovery config for an MPC schedule."""
+    prefix = (topic_prefix or "chronoscast/mpc").strip().strip("/")
+    first = schedule.steps[0] if schedule.steps else None
+    current_state: dict[str, Any] = (
+        {
+            "time": first.time,
+            "action": _battery_action_label(first.battery_net_kw),
+            "battery_net_kw": first.battery_net_kw,
+            "battery_charge_kw": first.battery_charge_kw,
+            "battery_discharge_kw": first.battery_discharge_kw,
+            "soc": first.soc,
+            "ev_charge_kw": first.ev_charge_kw,
+            "deferrable_kw": dict(first.deferrable_kw),
+            "grid_import_kw": first.grid_import_kw,
+            "grid_export_kw": first.grid_export_kw,
+        }
+        if first is not None
+        else {"action": "idle", "battery_net_kw": 0.0, "soc": 0.0}
+    )
+
+    state_topic = f"{prefix}/state"
+    schedule_topic = f"{prefix}/schedule"
+    discovery_topic = f"homeassistant/sensor/{prefix.replace('/', '_')}_battery_power/config"
+    discovery_payload = {
+        "name": "ChronosCast MPC Battery Setpoint",
+        "unique_id": f"{prefix.replace('/', '_')}_battery_power",
+        "state_topic": state_topic,
+        "value_template": "{{ value_json.battery_net_kw }}",
+        "json_attributes_topic": schedule_topic,
+        "unit_of_measurement": "kW",
+        "device_class": "power",
+    }
+    return {
+        "topic_prefix": prefix,
+        "messages": [
+            {"topic": state_topic, "payload": current_state, "retain": True},
+            {"topic": schedule_topic, "payload": _summarize_mpc_schedule(schedule), "retain": True},
+            {"topic": discovery_topic, "payload": discovery_payload, "retain": True},
+        ],
+    }
+
+
+def build_emhass_schedule_payload(
+    schedule: MpcScheduleResult,
+    scale_to_watts: bool = True,
+) -> dict[str, Any]:
+    """Export an optimized MPC schedule using EMHASS-compatible series keys (P_batt, P_grid, SOC_opt)."""
+    multiplier = 1000.0 if scale_to_watts else 1.0
+    decimals = 1 if scale_to_watts else 4
+    dt_hours = schedule.step_minutes / 60.0
+
+    def _scale(val: float) -> float:
+        return round(val * multiplier, decimals)
+
+    deferrable_names = sorted(schedule.steps[0].deferrable_kw.keys()) if schedule.steps else []
+    p_deferrable: dict[str, list[float]] = {
+        f"P_deferrable{idx}": [_scale(s.deferrable_kw.get(name, 0.0)) for s in schedule.steps]
+        for idx, name in enumerate(deferrable_names)
+    }
+
+    return {
+        "timestamps": [s.time for s in schedule.steps],
+        "prediction_horizon": schedule.horizon_steps,
+        "unit": "W" if scale_to_watts else "kW",
+        "P_batt": [_scale(s.battery_net_kw) for s in schedule.steps],
+        "P_grid": [_scale(s.grid_import_kw - s.grid_export_kw) for s in schedule.steps],
+        "P_load": [_scale(s.load_kw) for s in schedule.steps],
+        "P_PV": [_scale(s.pv_kw) for s in schedule.steps],
+        "P_ev": [_scale(s.ev_charge_kw) for s in schedule.steps],
+        "SOC_opt": [s.soc for s in schedule.steps],
+        "unit_load_cost": [s.import_rate for s in schedule.steps],
+        "unit_prod_price": [s.export_rate for s in schedule.steps],
+        "cost_profit": [
+            round((s.grid_export_kw * s.export_rate - s.grid_import_kw * s.import_rate) * dt_hours, 4)
+            for s in schedule.steps
+        ],
+        "deferrable_names": deferrable_names,
+        **p_deferrable,
+        "optimized_cost": schedule.optimized_cost,
+        "baseline_cost": schedule.baseline_cost,
+        "savings": schedule.savings,
+        "uncertainty_mode": schedule.uncertainty_mode,
+        "solver": schedule.solver,
+    }
 
 
 def build_emhass_payload(

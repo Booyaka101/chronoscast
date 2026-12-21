@@ -38,6 +38,9 @@ class Settings(BaseModel):
     currency: str = "USD"
     publish_interval_minutes: int = 30
     calendar_entities: list[str] = Field(default_factory=list)
+    inference_backend: str = "torch"
+    onnx_model_path: str = ""
+    onnx_quantization: str = "int8"
 
     @field_validator("port")
     @classmethod
@@ -73,6 +76,9 @@ _ENV_ALIASES: dict[str, tuple[str, ...]] = {
     "currency": ("CHRONOSCAST_CURRENCY",),
     "publish_interval_minutes": ("CHRONOSCAST_PUBLISH_INTERVAL_MINUTES",),
     "calendar_entities": ("CHRONOSCAST_CALENDAR_ENTITIES",),
+    "inference_backend": ("CHRONOSCAST_INFERENCE_BACKEND",),
+    "onnx_model_path": ("CHRONOSCAST_ONNX_MODEL_PATH",),
+    "onnx_quantization": ("CHRONOSCAST_ONNX_QUANTIZATION",),
 }
 
 

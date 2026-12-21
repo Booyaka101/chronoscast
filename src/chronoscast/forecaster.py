@@ -5,8 +5,11 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -15,8 +18,20 @@ from chronos import Chronos3Pipeline
 
 from .config import Settings, get_settings
 from .covariates import WEATHER_COLUMNS
-from .models import AggregateSummary, ForecastPoint, SeriesPoint, StatementRecord
-from .translator import LocalTextTranslator
+from .models import AggregateSummary, ForecastPoint, SeriesPoint
+from .translator import (
+    LocalTextTranslator,
+    OnnxQuantizedTextEncoder,
+    _onnx_footprint_info,
+    _session_input_names,
+    create_onnx_session,
+)
+from .translator import (
+    OnnxRuntimeUnavailableError as OnnxRuntimeUnavailableError,
+)
+from .translator import (
+    is_onnx_runtime_available as is_onnx_runtime_available,
+)
 
 MODEL_ALIASES: dict[str, str] = {
     "tiny": "amazon/chronos-3-tiny",
@@ -231,13 +246,292 @@ def _apply_conformal_margin(points: list[ForecastPoint], margin: float) -> list[
     return adjusted
 
 
-class ChronosForecaster:
-    """Cached Chronos-3 forecaster with CUDA/CPU auto-selection, weather covariates, and text steering."""
+@dataclass
+class _OnnxModelStub:
+    """Minimal model metadata stub matching Chronos3Pipeline.model.text_config."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    text_config: dict[str, Any] | None = None
+
+
+def _normalize_onnx_quantile_output(
+    raw_output: np.ndarray,
+    source_quantiles: Sequence[float],
+    target_quantiles: Sequence[float],
+    prediction_length: int,
+) -> np.ndarray:
+    """Normalize an ONNX forecast tensor into a monotonic (Q, H) float64 quantile array."""
+    arr = np.asarray(raw_output, dtype=np.float64)
+    if arr.ndim == 3 and arr.shape[0] == 1:
+        arr = arr[0]
+    elif arr.ndim == 2 and arr.shape[0] == 1:
+        arr = np.repeat(arr, len(source_quantiles), axis=0)
+    elif arr.ndim == 1:
+        arr = np.repeat(arr.reshape(1, -1), len(source_quantiles), axis=0)
+
+    if arr.ndim != 2:
+        raise ValueError(f"Unsupported ONNX forecast output shape: {raw_output.shape}")
+
+    num_src_q = len(source_quantiles)
+    if arr.shape[0] != num_src_q and arr.shape[1] == num_src_q:
+        arr = arr.T
+    if arr.shape[0] != num_src_q:
+        raise ValueError(
+            f"ONNX output quantile dimension {arr.shape[0]} does not match "
+            f"configured quantiles ({num_src_q})."
+        )
+
+    if arr.shape[1] < prediction_length:
+        pad = np.repeat(arr[:, -1:], prediction_length - arr.shape[1], axis=1)
+        arr = np.concatenate([arr, pad], axis=1)
+    elif arr.shape[1] > prediction_length:
+        arr = arr[:, :prediction_length]
+
+    src_q = np.asarray(source_quantiles, dtype=np.float64)
+    tgt_q = np.asarray(target_quantiles, dtype=np.float64)
+    out = np.empty((len(tgt_q), prediction_length), dtype=np.float64)
+    for step in range(prediction_length):
+        col = np.maximum(0.0, arr[:, step])
+        col = np.maximum.accumulate(col)
+        out[:, step] = np.interp(tgt_q, src_q, col)
+    return np.maximum(0.0, out)
+
+
+def _apply_onnx_statement_hints(
+    q_matrix: np.ndarray,
+    text: Any,
+    item_id: str,
+    prediction_length: int,
+    recent_mean: float,
+) -> np.ndarray:
+    """Apply lightweight deterministic Chronos-3 Statement hints on edge ONNX forecast outputs."""
+    items = getattr(text, "items", None)
+    if not isinstance(items, dict) or item_id not in items:
+        return q_matrix
+    statements = getattr(items[item_id], "statements", ())
+    if not statements:
+        return q_matrix
+
+    adjusted = q_matrix.copy()
+    for st in statements:
+        episodes = st.episodes if st.episodes else ((0, prediction_length - 1),)
+        for start_s, end_s in episodes:
+            s_idx = max(0, int(start_s))
+            e_idx = min(prediction_length - 1, int(end_s))
+            if s_idx > e_idx:
+                continue
+            if st.ceiling is not None and st.floor is not None and st.ceiling == 0.0 and st.floor == 0.0:
+                adjusted[:, s_idx : e_idx + 1] = 0.0
+                continue
+            if st.type == "censor":
+                if st.ceiling is not None:
+                    adjusted[:, s_idx : e_idx + 1] = np.minimum(adjusted[:, s_idx : e_idx + 1], float(st.ceiling))
+                if st.floor is not None:
+                    adjusted[:, s_idx : e_idx + 1] = np.maximum(adjusted[:, s_idx : e_idx + 1], float(st.floor))
+                continue
+            if st.value_hints:
+                target_hint = float(st.value_hints[0])
+                delta = target_hint - recent_mean
+                if st.type == "jump" and e_idx > s_idx:
+                    decay = np.exp(-0.5 * np.arange(e_idx - s_idx + 1, dtype=np.float64))
+                    adjusted[:, s_idx : e_idx + 1] += delta * decay[None, :]
+                else:
+                    adjusted[:, s_idx : e_idx + 1] += delta
+
+    adjusted = np.maximum(0.0, adjusted)
+    return np.maximum.accumulate(adjusted, axis=0)
+
+
+class OnnxQuantizedPipelineAdapter:
+    """Opt-in quantized ONNX/INT8 forecasting pipeline matching Chronos3Pipeline's predict_df contract."""
+
+    def __init__(
+        self,
+        model_path: str | Path | None = None,
+        *,
+        session: Any | None = None,
+        text_encoder: OnnxQuantizedTextEncoder | None = None,
+        quantization: Literal["int8", "uint8", "fp16", "fp32"] = "int8",
+        providers: Sequence[str] | None = None,
+        quantiles: Sequence[float] = (0.1, 0.25, 0.5, 0.75, 0.9),
+        context_length: int = 512,
+        prediction_length: int = 64,
+        apply_statement_hints: bool = True,
+        intra_op_num_threads: int = 2,
+    ) -> None:
+        self.model_path = Path(model_path) if model_path is not None else None
+        self.quantization = quantization
+        self.providers = list(providers) if providers else ["CPUExecutionProvider"]
+        self.quantiles = sorted(float(q) for q in quantiles)
+        self.model_context_length = max(16, int(context_length))
+        self.model_prediction_length = max(1, int(prediction_length))
+        self.text_encoder = text_encoder
+        self.apply_statement_hints = apply_statement_hints
+
+        if session is not None:
+            self.session = session
+        else:
+            if self.model_path is None:
+                raise ValueError("Provide either model_path or an injected ONNX session.")
+            self.session = create_onnx_session(
+                self.model_path,
+                providers=self.providers,
+                intra_op_num_threads=intra_op_num_threads,
+            )
+
+        steering_enabled = self.text_encoder is not None or self.apply_statement_hints
+        self.model = _OnnxModelStub(
+            text_config={"backend": f"onnx-{self.quantization}"} if steering_enabled else None
+        )
+
+    def _build_context_tensor(self, df: pd.DataFrame, target: str) -> np.ndarray:
+        values = pd.to_numeric(df[target], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+        if values.size >= self.model_context_length:
+            ctx = values[-self.model_context_length :]
+        else:
+            pad_val = float(values[0]) if values.size > 0 else 0.0
+            pad = np.full(self.model_context_length - values.size, pad_val, dtype=np.float32)
+            ctx = np.concatenate([pad, values])
+        return ctx.reshape(1, -1)
+
+    def predict_df(
+        self,
+        df: pd.DataFrame,
+        *,
+        future_df: pd.DataFrame | None = None,
+        prediction_length: int = 48,
+        target: str = "target",
+        quantile_levels: Sequence[float] = (0.1, 0.25, 0.5, 0.75, 0.9),
+        freq: str = "1h",
+        aggregation: str | None = None,
+        text: Any | None = None,
+    ) -> pd.DataFrame:
+        """Run quantized ONNX session inference and return a Chronos-compatible prediction DataFrame."""
+        if df.empty:
+            raise ValueError("Input df must not be empty.")
+        item_id = str(df["item_id"].iloc[0]) if "item_id" in df.columns else "home_load"
+        context = self._build_context_tensor(df, target)
+        declared_inputs = _session_input_names(self.session)
+
+        feed: dict[str, Any] = {}
+        context_key = next(
+            (name for name in ("context", "past_values", "input", "inputs") if name in declared_inputs),
+            "context",
+        )
+        feed[context_key] = context
+
+        if future_df is not None and not future_df.empty:
+            cov_cols = [c for c in WEATHER_COLUMNS if c in future_df.columns]
+            if cov_cols and "future_covariates" in declared_inputs:
+                feed["future_covariates"] = (
+                    future_df[cov_cols].to_numpy(dtype=np.float32)[:prediction_length].reshape(1, -1, len(cov_cols))
+                )
+
+        passed_text_embeddings = False
+        if text is not None and self.text_encoder is not None:
+            items = getattr(text, "items", {})
+            item_trans = items.get(item_id) if isinstance(items, dict) else None
+            stmts = getattr(item_trans, "statements", ()) if item_trans is not None else ()
+            if stmts:
+                embeddings = self.text_encoder.encode([s.sentence for s in stmts])
+                if "text_embeddings" in declared_inputs or not declared_inputs:
+                    feed["text_embeddings"] = embeddings.astype(np.float32)
+                    passed_text_embeddings = True
+
+        outputs = self.session.run(None, feed)
+        if not outputs:
+            raise RuntimeError("ONNX forecast session returned no outputs.")
+
+        sorted_q = sorted(set(float(q) for q in quantile_levels))
+        q_matrix = _normalize_onnx_quantile_output(
+            outputs[0],
+            source_quantiles=self.quantiles,
+            target_quantiles=sorted_q,
+            prediction_length=prediction_length,
+        )
+
+        if text is not None and not passed_text_embeddings and self.apply_statement_hints:
+            recent = pd.to_numeric(df[target], errors="coerce").dropna().to_numpy(dtype=np.float64)
+            recent_mean = float(np.mean(recent[-min(24, recent.size) :])) if recent.size else 1.0
+            q_matrix = _apply_onnx_statement_hints(
+                q_matrix,
+                text=text,
+                item_id=item_id,
+                prediction_length=prediction_length,
+                recent_mean=recent_mean,
+            )
+
+        if future_df is not None and "timestamp" in future_df.columns and len(future_df) >= prediction_length:
+            timestamps = pd.DatetimeIndex(future_df["timestamp"].iloc[:prediction_length])
+        else:
+            last_ts = pd.Timestamp(df["timestamp"].iloc[-1])
+            step_delta = pd.tseries.frequencies.to_offset(freq)
+            timestamps = pd.date_range(start=last_ts + step_delta, periods=prediction_length, freq=freq)
+
+        if aggregation == "sum":
+            row: dict[str, Any] = {"item_id": item_id, "timestamp": timestamps[-1]}
+            for q_idx, q_val in enumerate(sorted_q):
+                row[str(q_val)] = float(np.sum(q_matrix[q_idx]))
+            return pd.DataFrame([row])
+
+        data: dict[str, Any] = {
+            "item_id": [item_id] * prediction_length,
+            "timestamp": timestamps,
+        }
+        for q_idx, q_val in enumerate(sorted_q):
+            data[str(q_val)] = q_matrix[q_idx]
+        return pd.DataFrame(data)
+
+    def footprint_info(self) -> dict[str, Any]:
+        """Return runtime footprint details for edge hardware diagnostics."""
+        return _onnx_footprint_info(
+            self.model_path,
+            self.quantization,
+            self.providers,
+            context_length=self.model_context_length,
+            prediction_length=self.model_prediction_length,
+            has_text_encoder=self.text_encoder is not None,
+        )
+
+
+class ChronosForecaster:
+    """Cached Chronos-3 forecaster with CUDA/CPU auto-selection, optional ONNX/INT8 adapter, weather, and text steering."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        onnx_pipeline: OnnxQuantizedPipelineAdapter | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self._pipelines: dict[tuple[str, str], Chronos3Pipeline] = {}
+        self._onnx_pipeline = onnx_pipeline
         self._lock = threading.Lock()
+
+    def _resolve_backend(self, requested_backend: str | None) -> str:
+        raw = (requested_backend or self.settings.inference_backend or "torch").strip().lower()
+        if raw in {"onnx", "onnx_int8", "onnx-int8"}:
+            return "onnx_int8"
+        return "torch"
+
+    def _get_onnx_pipeline(self) -> tuple[OnnxQuantizedPipelineAdapter, str, str]:
+        with self._lock:
+            if self._onnx_pipeline is None:
+                model_path = (self.settings.onnx_model_path or "").strip()
+                if not model_path:
+                    raise ValueError(
+                        "ONNX/INT8 backend requested, but onnx_model_path is not configured "
+                        "(set CHRONOSCAST_ONNX_MODEL_PATH or pass an injected onnx_pipeline)."
+                    )
+                quant = (self.settings.onnx_quantization or "int8").strip().lower()
+                if quant not in {"int8", "uint8", "fp16", "fp32"}:
+                    quant = "int8"
+                self._onnx_pipeline = OnnxQuantizedPipelineAdapter(
+                    model_path=model_path,
+                    quantization=quant,  # type: ignore[arg-type]
+                )
+            adapter = self._onnx_pipeline
+            label = adapter.model_path.name if adapter.model_path is not None else "injected"
+            return adapter, f"onnx-{adapter.quantization}:{label}", "onnx-cpu"
 
     def _resolve_device_and_model(self, requested_model_id: str | None) -> tuple[str, str]:
         canonical, explicit = resolve_model_id(requested_model_id, self.settings.model_id)
@@ -437,23 +731,25 @@ class ChronosForecaster:
         pv_history_df: pd.DataFrame | None = None,
         pv_dampening: float = 1.0,
         conformal_margin: float = 0.0,
+        inference_backend: str | None = None,
     ) -> dict[str, Any]:
         """Run baseline, text-steered, optional PV, and aggregate energy forecasts."""
         t0 = time.perf_counter()
         clamped_pv_dampening = max(0.1, min(1.5, float(pv_dampening)))
         applied_margin = max(0.0, float(conformal_margin))
+        active_backend = self._resolve_backend(inference_backend)
         freq = "1h" if step_minutes == 60 else f"{step_minutes}min"
         df, future_df, _ = _align_series_and_weather(
             history_df, weather_df, prediction_length=prediction_length, step_minutes=step_minutes, item_id="home_load"
         )
 
-        if torch.cuda.is_available():
+        if active_backend == "torch" and torch.cuda.is_available():
             try:
                 torch.cuda.reset_peak_memory_stats()
             except Exception:
                 pass
 
-        def _run_baseline(pipeline: Chronos3Pipeline) -> tuple[pd.DataFrame, list[float]]:
+        def _run_baseline(pipeline: Any) -> tuple[pd.DataFrame, list[float]]:
             q_levels = list(pipeline.quantiles) if include_quantiles else [0.1, 0.25, 0.5, 0.75, 0.9]
             for req in (0.1, 0.25, 0.5, 0.75, 0.9):
                 if not any(abs(q - req) < 1e-6 for q in q_levels):
@@ -469,9 +765,13 @@ class ChronosForecaster:
             )
             return pred, q_levels
 
-        (base_pred_df, q_levels), pipeline, active_model, active_device = self._predict_with_fallback(
-            model_id, _run_baseline
-        )
+        if active_backend == "onnx_int8":
+            pipeline, active_model, active_device = self._get_onnx_pipeline()
+            base_pred_df, q_levels = _run_baseline(pipeline)
+        else:
+            (base_pred_df, q_levels), pipeline, active_model, active_device = self._predict_with_fallback(
+                model_id, _run_baseline
+            )
         baseline_points = _pred_df_to_points(base_pred_df, q_levels, include_quantiles=include_quantiles)
 
         translator = LocalTextTranslator(
@@ -567,6 +867,7 @@ class ChronosForecaster:
         return {
             "model_id": active_model,
             "device": active_device,
+            "inference_backend": active_backend,
             "vram_mb": vram_mb,
             "pv_dampening": round(clamped_pv_dampening, 4),
             "conformal_applied": applied_margin > 0.0,
