@@ -20,8 +20,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mpc = [
+    "scipy>=1.11.0",
+]
+onnx = [
+    "onnxruntime>=1.17.0",
+]
 dev = [
     "pytest>=8.0.0",
+    "scipy>=1.11.0",
 ]
 
 [project.scripts]

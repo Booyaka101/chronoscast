@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import numpy as np
@@ -672,6 +673,171 @@ def _to_statement_records(
     return records
 
 
+class OnnxRuntimeUnavailableError(RuntimeError):
+    """Raised when the opt-in ONNX/INT8 backend is requested without onnxruntime installed."""
+
+
+def is_onnx_runtime_available() -> bool:
+    """Return True when onnxruntime is importable in the current Python environment."""
+    try:
+        importlib.import_module("onnxruntime")
+        return True
+    except ImportError:
+        return False
+
+
+def create_onnx_session(
+    model_path: str | Path,
+    *,
+    providers: Sequence[str] | None = None,
+    intra_op_num_threads: int = 2,
+) -> Any:
+    """Create a lightweight ONNX Runtime InferenceSession with lazy optional import."""
+    try:
+        ort = importlib.import_module("onnxruntime")
+    except ImportError as exc:
+        raise OnnxRuntimeUnavailableError(
+            "ONNX Runtime is not installed. "
+            'Install optional ONNX dependencies with: pip install "chronoscast[onnx]"'
+        ) from exc
+
+    resolved_path = Path(model_path)
+    if not resolved_path.is_file():
+        raise FileNotFoundError(f"ONNX model file not found: {resolved_path}")
+
+    opts = ort.SessionOptions()
+    if hasattr(ort, "GraphOptimizationLevel"):
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    opts.intra_op_num_threads = max(1, int(intra_op_num_threads))
+    resolved_providers = list(providers) if providers else ["CPUExecutionProvider"]
+    return ort.InferenceSession(str(resolved_path), sess_options=opts, providers=resolved_providers)
+
+
+def _onnx_footprint_info(
+    model_path: Path | None,
+    quantization: str,
+    providers: Sequence[str],
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build lightweight ONNX runtime footprint metadata for diagnostics and edge profiling."""
+    size_mb: float | None = None
+    if model_path is not None and model_path.is_file():
+        size_mb = round(model_path.stat().st_size / (1024.0 * 1024.0), 3)
+    return {
+        "backend": f"onnx-{quantization}",
+        "quantization": quantization,
+        "providers": list(providers),
+        "model_size_mb": size_mb,
+        **extra,
+    }
+
+
+def _session_input_names(session: Any) -> set[str]:
+    get_inputs = getattr(session, "get_inputs", None)
+    if not callable(get_inputs):
+        return set()
+    names: set[str] = set()
+    for meta in get_inputs():
+        name = getattr(meta, "name", None)
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
+class OnnxQuantizedTextEncoder:
+    """Opt-in quantized ONNX/INT8 text encoder adapter with injectable session for edge devices."""
+
+    def __init__(
+        self,
+        model_path: str | Path | None = None,
+        *,
+        session: Any | None = None,
+        quantization: Literal["int8", "uint8", "fp16", "fp32"] = "int8",
+        providers: Sequence[str] | None = None,
+        vocab_size: int = 32000,
+        max_tokens: int = 128,
+        intra_op_num_threads: int = 2,
+    ) -> None:
+        self.model_path = Path(model_path) if model_path is not None else None
+        self.quantization = quantization
+        self.providers = list(providers) if providers else ["CPUExecutionProvider"]
+        self.vocab_size = max(256, int(vocab_size))
+        self.max_tokens = max(8, int(max_tokens))
+
+        if session is not None:
+            self.session = session
+        else:
+            if self.model_path is None:
+                raise ValueError("Provide either model_path or an injected ONNX session.")
+            self.session = create_onnx_session(
+                self.model_path,
+                providers=self.providers,
+                intra_op_num_threads=intra_op_num_threads,
+            )
+
+    def tokenize(self, texts: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+        """Deterministically hash text tokens into fixed-width int64 input_ids and attention_mask."""
+        batch = len(texts)
+        input_ids = np.zeros((batch, self.max_tokens), dtype=np.int64)
+        attention_mask = np.zeros((batch, self.max_tokens), dtype=np.int64)
+        for row_idx, text in enumerate(texts):
+            tokens = re.findall(r"[a-z0-9]+|[%+-]", text.lower())[: self.max_tokens]
+            if not tokens:
+                input_ids[row_idx, 0] = 1
+                attention_mask[row_idx, 0] = 1
+                continue
+            for col_idx, tok in enumerate(tokens):
+                digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=4).digest()
+                token_id = 2 + (int.from_bytes(digest, "little") % (self.vocab_size - 2))
+                input_ids[row_idx, col_idx] = token_id
+                attention_mask[row_idx, col_idx] = 1
+        return input_ids, attention_mask
+
+    def encode(self, texts: Sequence[str]) -> np.ndarray:
+        """Encode statement strings into L2-normalized float32 embeddings via the ONNX session."""
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+
+        input_ids, attention_mask = self.tokenize(texts)
+        full_feed = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+        }
+        declared = _session_input_names(self.session)
+        feed = {k: v for k, v in full_feed.items() if k in declared} if declared else full_feed
+        if not feed:
+            feed = full_feed
+
+        outputs = self.session.run(None, feed)
+        if not outputs:
+            raise RuntimeError("ONNX text encoder session returned no outputs.")
+        raw = np.asarray(outputs[0], dtype=np.float32)
+
+        if raw.ndim == 3:
+            mask = attention_mask[:, :, None].astype(np.float32)
+            denom = np.maximum(1.0, np.sum(mask, axis=1))
+            pooled = np.sum(raw * mask, axis=1) / denom
+        elif raw.ndim == 2:
+            pooled = raw
+        elif raw.ndim == 1:
+            pooled = raw.reshape(1, -1)
+        else:
+            raise ValueError(f"Unsupported ONNX text embedding output shape: {raw.shape}")
+
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        return pooled / np.maximum(norms, 1e-8)
+
+    def footprint_info(self) -> dict[str, Any]:
+        """Return lightweight runtime metadata for diagnostics and edge profiling."""
+        return _onnx_footprint_info(
+            self.model_path,
+            self.quantization,
+            self.providers,
+            vocab_size=self.vocab_size,
+            max_tokens=self.max_tokens,
+        )
+
+
 class LocalTextTranslator(Translator):
     """Chronos-3 Translator backed by an optional local Ollama/OpenAI HTTP endpoint with deterministic fallback."""
 
@@ -684,6 +850,7 @@ class LocalTextTranslator(Translator):
         text_version: int = 1,
         context_length: int = 32768,
         max_attempts: int = 2,
+        onnx_encoder: OnnxQuantizedTextEncoder | None = None,
     ) -> None:
         super().__init__(
             max_workers=max_workers,
@@ -693,6 +860,39 @@ class LocalTextTranslator(Translator):
         )
         self.ollama_url = ollama_url.strip()
         self.ollama_model = ollama_model.strip() or "llama3.2"
+        self.onnx_encoder = onnx_encoder
+
+    @classmethod
+    def from_onnx(
+        cls,
+        model_path: str | Path | None = None,
+        *,
+        session: Any | None = None,
+        quantization: Literal["int8", "uint8", "fp16", "fp32"] = "int8",
+        providers: Sequence[str] | None = None,
+        **kwargs: Any,
+    ) -> LocalTextTranslator:
+        """Build a LocalTextTranslator attached to a quantized ONNX/INT8 text encoder."""
+        encoder = OnnxQuantizedTextEncoder(
+            model_path=model_path,
+            session=session,
+            quantization=quantization,
+            providers=providers,
+        )
+        return cls(onnx_encoder=encoder, **kwargs)
+
+    def encode_statements(
+        self,
+        statements: Sequence[StatementRecord | Statement | str],
+    ) -> np.ndarray | None:
+        """Encode translated statements with the opt-in ONNX/INT8 text encoder if configured."""
+        if self.onnx_encoder is None or not statements:
+            return None
+        sentences = [
+            item if isinstance(item, str) else item.sentence
+            for item in statements
+        ]
+        return self.onnx_encoder.encode(sentences)
 
     def _complete(self, system: Sequence[str], user: str, tool: Mapping[str, Any]) -> dict[str, Any]:
         """Call local Ollama or OpenAI-compatible chat completions API with tool calling."""

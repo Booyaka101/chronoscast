@@ -103,6 +103,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 - `CHRONOSCAST_OPEN_METEO_LAT`, `CHRONOSCAST_OPEN_METEO_LON`: Site coordinates for weather covariates.
 - `CHRONOSCAST_TARIFF_PROFILE`, `CHRONOSCAST_TARIFF_PER_KWH`, `CHRONOSCAST_EXPORT_TARIFF_PER_KWH`, `CHRONOSCAST_STANDING_CHARGE_PER_DAY`, `CHRONOSCAST_CURRENCY`: Tariff schedule and cost model settings.
 - `CHRONOSCAST_TIMEZONE`: IANA timezone for local TOU/spot rate evaluation and chart/window display (default `UTC`; e.g., `Australia/Sydney`, `Europe/London`, `America/New_York`, or `local`; also configurable in the dashboard Settings modal).
+- `CHRONOSCAST_INFERENCE_BACKEND`, `CHRONOSCAST_ONNX_MODEL_PATH`, `CHRONOSCAST_ONNX_QUANTIZATION`: Opt-in quantized ONNX/INT8 edge inference adapter (`torch` default, or `onnx_int8` with `pip install "chronoscast[onnx]"`).
 - `CHRONOSCAST_PV_DAMPENING`, `CHRONOSCAST_CONFORMAL_CALIBRATE`: Default solar PV scaling (`0.1` to `1.5`) and conformal interval calibration toggle.
 - `CHRONOSCAST_DATA_DIR`: Directory for weather cache, translation cache, `settings.json`, uploaded CSVs, and `calibration.db` (default `data`).
 - `CHRONOSCAST_AUTO_PUBLISH`: Set to `1` to enable background periodic publishing and automatic scoring of elapsed forecast runs.
@@ -118,7 +119,8 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 ## API Endpoints
 
 - `GET /api/health`: Runtime health, version (`1.0.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, CUDA/VRAM status, available models, and tariff profile.
-- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, and EMHASS MPC payload.
+- `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, EMHASS MPC payload, and optional built-in chance-constrained MILP schedule when `mpc_config` is provided.
+- `POST /api/optimize/mpc`: Built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimizer over calibrated `p10`/`p50`/`p90` quantiles (install optional solver extra via `pip install "chronoscast[mpc]"`). Returns the optimized schedule plus Home Assistant sensor, MQTT + Discovery, and EMHASS-compatible schedule exports.
 - `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.
 - `POST /api/calibration/score`: Score elapsed stored forecast runs against realized Home Assistant actuals and return `ScoreRunsResponse`.
 - `POST /api/calibration/backtest`: Run real out-of-sample Chronos-3 backtest windows against held-out history and return `BacktestResponse`.
