@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- Added built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimization (`POST /api/optimize/mpc`) with HA sensor, MQTT + Discovery, and EMHASS schedule exports.
+- Added opt-in quantized ONNX/INT8 inference adapter hook (`CHRONOSCAST_INFERENCE_BACKEND=onnx_int8`) for lightweight edge deployments.
+
 ## 1.0.0
 
 - Initial Home Assistant OS Add-on release with Supervisor Ingress (`port 8790`) and automatic `SUPERVISOR_TOKEN` wiring.

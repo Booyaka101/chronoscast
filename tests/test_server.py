@@ -58,7 +58,7 @@ def test_health_and_dashboard_html(test_client: TestClient) -> None:
     assert health_resp.status_code == 200
     health = health_resp.json()
     assert health["status"] == "ok"
-    assert health["version"] == "1.0.0"
+    assert health["version"] == "1.1.0"
     assert health["model_id"] == "amazon/chronos-3-tiny"
     assert health["device"] == "cpu"
     assert health["hardware_mode"] in {"cpu", "cuda"}

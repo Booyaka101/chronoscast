@@ -1,4 +1,4 @@
-# ChronosCast v1.0.0
+# ChronosCast v1.1.0
 
 ChronosCast is a local, text-steered household electrical load, solar PV, and tariff forecaster for Home Assistant, HAFO/HAEO, and EMHASS, built on Amazon Chronos-3.
 
@@ -118,7 +118,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 
 ## API Endpoints
 
-- `GET /api/health`: Runtime health, version (`1.0.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, CUDA/VRAM status, available models, and tariff profile.
+- `GET /api/health`: Runtime health, version (`1.1.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, `inference_backend`, `mpc_available`, `onnx_available`, CUDA/VRAM status, available models, and tariff profile.
 - `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, EMHASS MPC payload, and optional built-in chance-constrained MILP schedule when `mpc_config` is provided.
 - `POST /api/optimize/mpc`: Built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimizer over calibrated `p10`/`p50`/`p90` quantiles (install optional solver extra via `pip install "chronoscast[mpc]"`). Returns the optimized schedule plus Home Assistant sensor, MQTT + Discovery, and EMHASS-compatible schedule exports.
 - `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.
