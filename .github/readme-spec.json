@@ -1,0 +1,129 @@
+{
+  "title": "ChronosCast",
+  "repo_slug": "chronoscast",
+  "category": "HOME ASSISTANT / FORECAST",
+  "meta_right": "v1.1.0 · PYTHON 3.11 · APACHE-2.0",
+  "tagline": "Local Chronos-3 load, solar, and tariff forecaster for Home Assistant, HAFO, and EMHASS.",
+  "schematic": "web",
+  "status": "ok",
+  "metrics": [
+    ["MODEL", "chronos-3-base/tiny"],
+    ["HARDWARE", "CUDA / CPU / ONNX"],
+    ["SOLVER", "HiGHS MILP MPC"],
+    ["INTEGRATIONS", "HA / HAFO / EMHASS"]
+  ],
+  "buttons": [
+    {
+      "label": "QUICK START",
+      "href": "#quick-start",
+      "primary": true
+    },
+    {
+      "label": "ARCHITECTURE",
+      "href": "#architecture"
+    },
+    {
+      "label": "RELEASE v1.1.0",
+      "href": "https://github.com/Booyaka101/chronoscast/releases/tag/v1.1.0"
+    }
+  ],
+  "pipeline": [
+    {
+      "title": "Ingest",
+      "lines": [
+        "HA REST / SQLite / CSV",
+        "Gap, DST, W->kW hygiene"
+      ]
+    },
+    {
+      "title": "Context",
+      "lines": [
+        "Open-Meteo weather",
+        "HA calendar & tariffs"
+      ]
+    },
+    {
+      "title": "Chronos-3",
+      "lines": [
+        "Zero-shot p10 to p90",
+        "Text steering + ONNX"
+      ],
+      "accent": true
+    },
+    {
+      "title": "Optimize",
+      "lines": [
+        "HiGHS MILP MPC solver",
+        "Battery, EV, heat pump"
+      ]
+    },
+    {
+      "title": "Publish",
+      "lines": [
+        "HAFO / HAEO / HACS",
+        "EMHASS & MQTT sensors"
+      ]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "48H HORIZON / README BENCHMARKS",
+    "rows": [
+      {
+        "label": "tiny · CPU unsteered",
+        "pct": 0.1,
+        "value": "~0.46s / ~1.0 GB RAM",
+        "tone": "forest"
+      },
+      {
+        "label": "base · CUDA unsteered",
+        "pct": 0.23,
+        "value": "~1.1s / ~930 MB VRAM",
+        "tone": "forest"
+      },
+      {
+        "label": "base · CUDA steered",
+        "pct": 0.75,
+        "value": "~3.6s / ~2.07 GB VRAM",
+        "tone": "accent"
+      },
+      {
+        "label": "tiny · CPU steered",
+        "pct": 1.0,
+        "value": "~4.8s / ~2.4 GB RAM",
+        "tone": "neutral"
+      }
+    ]
+  },
+  "demo": {
+    "title": "chronoscast · bash",
+    "lines": [
+      {
+        "kind": "cmd",
+        "text": "chronoscast serve --host 127.0.0.1 --port 8790"
+      },
+      {
+        "kind": "cmd",
+        "text": "chronoscast forecast --horizon 48 --timezone Australia/Sydney --tariff-profile dynamic_spot \\"
+      },
+      {
+        "kind": "out",
+        "text": "  --scenario \"Hosting 6 guests Sat-Sun + EV charging Saturday night\" --output emhass"
+      },
+      {
+        "kind": "ok",
+        "text": "{\"load_power_forecast\": [...], \"pv_power_forecast\": [...], \"prediction_horizon\": 48,"
+      },
+      {
+        "kind": "dim",
+        "text": " \"load_cost_forecast\": [...], \"prod_price_forecast\": [...]}"
+      },
+      {
+        "kind": "accent",
+        "text": "# Also: chronoscast benchmark --model amazon/chronos-3-tiny --device cpu"
+      }
+    ]
+  },
+  "telemetry": {
+    "github_release": true
+  }
+}
