@@ -160,3 +160,7 @@ Home Assistant will create `ChronosCast Load Forecast` and `ChronosCast Solar Fo
 ## Attribution
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+## Support
+
+If ChronosCast helps with your Home Assistant forecasting setup, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
