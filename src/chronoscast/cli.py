@@ -187,6 +187,10 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         inference_backend=args.inference_backend,
         use_demo=not args.live,
         tariff_per_kwh=settings.tariff_per_kwh,
+        tariff_profile=settings.tariff_profile,
+        export_tariff_per_kwh=settings.export_tariff_per_kwh,
+        standing_charge_per_day=settings.standing_charge_per_day,
+        timezone=settings.timezone,
         mpc_config=mpc_config,
     )
     try:

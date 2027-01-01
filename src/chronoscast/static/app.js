@@ -1581,6 +1581,19 @@
     if (els.mpcContextMeta) {
       els.mpcContextMeta.textContent = `Active forecast: ${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m step · ${(data.steered || []).length} points`;
     }
+    const prevSteps = state.mpcResult?.schedule?.steps || [];
+    const nextSteered = data.steered || [];
+    if (
+      prevSteps.length > 0 &&
+      (prevSteps.length !== nextSteered.length || prevSteps[0].time !== nextSteered[0]?.time)
+    ) {
+      state.mpcResult = null;
+      if (els.publishMpcBtn) els.publishMpcBtn.disabled = true;
+      if (els.mpcChartSubtitle) {
+        els.mpcChartSubtitle.textContent = "Forecast changed. Re-run MPC Optimizer to refresh schedule.";
+      }
+      renderMpcChart(null);
+    }
 
     const hasSteered = Boolean((data.statements || []).length > 0 || els.scenarioInput.value.trim());
     els.resetScenarioBtn.hidden = !hasSteered;
@@ -2011,12 +2024,14 @@
       })
     );
 
-    const barW = Math.max(2.5, xSlot * 0.62);
-    const evBarW = Math.max(2, barW * 0.45);
+    const hasEv = steps.some((s) => Number(s.ev_charge_kw || 0) > 0.001);
+    const barW = Math.max(2.5, xSlot * (hasEv ? 0.36 : 0.62));
+    const evBarW = Math.max(2, xSlot * 0.32);
     const socCoords = [];
     for (let i = 0; i < steps.length; i += 1) {
       const s = steps[i];
       const cx = xCenter(i);
+      const batX = hasEv ? cx - barW - 1 : cx - barW / 2;
       const dis = Number(s.battery_discharge_kw || 0);
       const chg = Number(s.battery_charge_kw || 0);
       const ev = Number(s.ev_charge_kw || 0);
@@ -2026,7 +2041,7 @@
       if (dis > 0.001) {
         const yTop = yPower(dis);
         const rect = svgEl("rect", {
-          x: (cx - barW / 2).toFixed(1),
+          x: batX.toFixed(1),
           y: yTop.toFixed(1),
           width: barW.toFixed(1),
           height: Math.max(1, zeroY - yTop).toFixed(1),
@@ -2040,7 +2055,7 @@
       if (chg > 0.001) {
         const yBot = yPower(-chg);
         const rect = svgEl("rect", {
-          x: (cx - barW / 2).toFixed(1),
+          x: batX.toFixed(1),
           y: zeroY.toFixed(1),
           width: barW.toFixed(1),
           height: Math.max(1, yBot - zeroY).toFixed(1),
@@ -2054,13 +2069,13 @@
       if (ev > 0.001) {
         const yTop = yPower(ev);
         const rect = svgEl("rect", {
-          x: (cx - evBarW / 2).toFixed(1),
+          x: (cx + 1).toFixed(1),
           y: yTop.toFixed(1),
           width: evBarW.toFixed(1),
           height: Math.max(1, zeroY - yTop).toFixed(1),
           rx: 2,
           fill: "var(--amber)",
-          "fill-opacity": "0.75",
+          "fill-opacity": "0.82",
         });
         rect.appendChild(svgEl("title", {}, `${tipBase} | EV ${ev.toFixed(2)} kW`));
         svg.appendChild(rect);
