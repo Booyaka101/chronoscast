@@ -2,7 +2,7 @@
   "title": "ChronosCast",
   "repo_slug": "chronoscast",
   "category": "HOME ASSISTANT / FORECAST",
-  "meta_right": "v1.1.0 · PYTHON 3.11 · APACHE-2.0",
+  "meta_right": "v1.2.0 · PYTHON 3.11 · APACHE-2.0",
   "tagline": "Local Chronos-3 load, solar, and tariff forecaster for Home Assistant, HAFO, and EMHASS.",
   "schematic": "web",
   "status": "ok",
@@ -23,8 +23,8 @@
       "href": "#architecture"
     },
     {
-      "label": "RELEASE v1.1.0",
-      "href": "https://github.com/Booyaka101/chronoscast/releases/tag/v1.1.0"
+      "label": "RELEASE v1.2.0",
+      "href": "https://github.com/Booyaka101/chronoscast/releases/tag/v1.2.0"
     }
   ],
   "pipeline": [

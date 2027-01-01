@@ -7,12 +7,12 @@
 <p align="center">
   <a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="Quick Start" src=".github/assets/btn-1-light.svg" height="34" /></picture></a>&nbsp;&nbsp;
   <a href="#architecture"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="Architecture" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>&nbsp;&nbsp;
-  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.1.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="Release v1.1.0" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
+  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.2.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="Release v1.2.0" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
 </p>
 
 <p align="center">
   <a href=".github/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/chronoscast/ci.yml?branch=main&style=flat-square&label=CI&labelColor=181816&color=1f6f4a" /></a>
-  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.1.0"><img alt="Release v1.1.0" src="https://img.shields.io/badge/release-v1.1.0-c24d2c?style=flat-square&labelColor=181816" /></a>
+  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.2.0"><img alt="Release v1.2.0" src="https://img.shields.io/badge/release-v1.2.0-c24d2c?style=flat-square&labelColor=181816" /></a>
   <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-5c5a54?style=flat-square&labelColor=181816" /></a>
   <a href="hacs.json"><img alt="Home Assistant 2024.11+" src="https://img.shields.io/badge/home%20assistant-2024.11%2B-1f6f4a?style=flat-square&labelColor=181816" /></a>
   <a href="LICENSE"><img alt="Apache-2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-5c5a54?style=flat-square&labelColor=181816" /></a>
@@ -125,7 +125,12 @@ Existing Home Assistant energy forecasting tools leave gaps when household sched
 
 </details>
 
-<details><summary><strong>Release Highlights (v1.1.0 &amp; v1.0.0)</strong></summary>
+<details><summary><strong>Release Highlights (v1.2.0, v1.1.0 &amp; v1.0.0)</strong></summary>
+
+### What's New in v1.2.0
+
+- **MPC Optimizer UI, CLI & HACS Wiring**: Added the 4th top-level `Optimizer` dashboard tab (`view-mpc`) with battery, EV deadline, and deferrable load controls, KPI cards, inline SVG SoC/dispatch chart, and HA/MQTT/EMHASS payload tabs with `Push MPC Sensor to HA` (`POST /api/publish/mpc`). Added `--mpc-config`, `--inference-backend`, and `--output mpc` to the CLI, `step_minutes`/`tariff_profile`/`timezone`/`enable_mpc`/`battery_capacity_kwh` options plus `ChronosCastMpcScheduleSensor` to HACS, and ONNX options to the HAOS add-on.
+- **Publish & Sub-Hourly Scoring Fixes**: Forwarded `load_cost_forecast` and `prod_price_forecast` on `POST /api/publish/emhass`, optional `tariff_summary` and `mpc_schedule` on `POST /api/publish/hafo`, and true `forecast_runs.step_minutes` (15, 30, or 60) through `CalibrationStore.auto_score_pending_runs` and `_build_ha_actuals_fetcher`.
 
 ### What's New in v1.1.0
 
@@ -156,7 +161,7 @@ Existing Home Assistant energy forecasting tools leave gaps when household sched
 3. Go to **Settings > Devices & Services > Add Integration** and search for **ChronosCast**.
 4. Enter your worker URL (default `http://127.0.0.1:8790`), load entity (`sensor.home_power`), optional solar entity (`sensor.solar_power`), tariff (`0.28`), and poll interval (`30` minutes).
 
-Home Assistant will create `ChronosCast Load Forecast` and `ChronosCast Solar Forecast` sensors with HAFO/HAEO-compatible attributes and cheapest charge window metadata.
+Home Assistant will create `ChronosCast Load Forecast` and `ChronosCast Solar Forecast` sensors (plus an optional `ChronosCast MPC Schedule` sensor when `enable_mpc` is turned on) with HAFO/HAEO-compatible attributes, tariff profile/timezone/step resolution options, and cheapest charge window metadata.
 
 </details>
 
@@ -171,8 +176,11 @@ chronoscast serve --host 127.0.0.1 --port 8790
 # Run a 48-hour forecast with what-if text steering, local timezone, tariff profile, and conformal bands
 chronoscast forecast --horizon 48 --timezone Australia/Sydney --scenario "Hosting 6 guests Sat-Sun + EV charging Saturday night" --tariff-profile dynamic_spot --pv-dampening 0.9 --conformal
 
-# Push forecasts to Home Assistant and EMHASS
-chronoscast publish --ha-url http://homeassistant.local:8123 --ha-token YOUR_TOKEN --emhass-url http://homeassistant.local:5000
+# Run the built-in HiGHS MILP MPC optimizer from a JSON config (optional --inference-backend onnx_int8)
+chronoscast forecast --horizon 24 --mpc-config battery.json --output mpc
+
+# Push forecasts (and optional MPC schedule sensor) to Home Assistant and EMHASS
+chronoscast publish --ha-url http://homeassistant.local:8123 --ha-token YOUR_TOKEN --emhass-url http://homeassistant.local:5000 --mpc-config battery.json
 
 # Benchmark latency, steering delta, and calibration metrics
 chronoscast benchmark --model amazon/chronos-3-tiny --device cpu
@@ -215,7 +223,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 
 ### API Endpoints
 
-- `GET /api/health`: Runtime health, version (`1.1.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, `inference_backend`, `mpc_available`, `onnx_available`, CUDA/VRAM status, available models, and tariff profile.
+- `GET /api/health`: Runtime health, version (`1.2.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, `inference_backend`, `mpc_available`, `onnx_available`, CUDA/VRAM status, available models, and tariff profile.
 - `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, EMHASS MPC payload, and optional built-in chance-constrained MILP schedule when `mpc_config` is provided.
 - `POST /api/optimize/mpc`: Built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimizer over calibrated `p10`/`p50`/`p90` quantiles (install optional solver extra via `pip install "chronoscast[mpc]"`). Returns the optimized schedule plus Home Assistant sensor, MQTT + Discovery, and EMHASS-compatible schedule exports.
 - `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.
@@ -227,7 +235,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 - `POST /api/upload-csv`: Upload CSV history (multipart file or JSON) and return normalized summary, `data_quality`, and `upload_id`.
 - `POST /api/export/csv`: Export forecast curves, net grid flow, and tariff rates as RFC-4180 CSV.
 - `GET /api/ha-snippet`: Generate ready-to-paste Home Assistant YAML (`rest_command` and template sensor).
-- `POST /api/publish/hafo` & `POST /api/publish/emhass`: Push forecasts live to Home Assistant and EMHASS.
+- `POST /api/publish/hafo`, `POST /api/publish/mpc` & `POST /api/publish/emhass`: Push HAFO forecasts (with optional `tariff_summary`/`mpc_schedule`), dedicated MPC schedule sensors, and EMHASS payloads (with `load_cost_forecast`/`prod_price_forecast`) live to Home Assistant and EMHASS.
 
 ### Home Assistant (HAFO / HAEO) and EMHASS Integration
 

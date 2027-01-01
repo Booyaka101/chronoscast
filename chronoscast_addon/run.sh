@@ -35,6 +35,9 @@ mapping = {
     'ollama_model': 'CHRONOSCAST_OLLAMA_MODEL',
     'pv_dampening': 'CHRONOSCAST_PV_DAMPENING',
     'conformal_calibrate': 'CHRONOSCAST_CONFORMAL_CALIBRATE',
+    'inference_backend': 'CHRONOSCAST_INFERENCE_BACKEND',
+    'onnx_model_path': 'CHRONOSCAST_ONNX_MODEL_PATH',
+    'onnx_quantization': 'CHRONOSCAST_ONNX_QUANTIZATION',
 }
 for key, env_key in mapping.items():
     val = opts.get(key)

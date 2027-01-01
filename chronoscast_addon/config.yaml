@@ -1,5 +1,5 @@
 name: "ChronosCast"
-version: "1.1.0"
+version: "1.2.0"
 slug: "chronoscast"
 description: "Text-steered household electrical load, solar PV, and tariff forecaster powered by Amazon Chronos-3"
 url: "https://github.com/Booyaka101/chronoscast"
@@ -33,6 +33,9 @@ options:
   pv_dampening: 1.0
   conformal_calibrate: false
   auto_publish: false
+  inference_backend: "torch"
+  onnx_model_path: ""
+  onnx_quantization: "int8"
 schema:
   model_id: "list(amazon/chronos-3-tiny|amazon/chronos-3-mini|amazon/chronos-3-small|amazon/chronos-3-base)"
   tariff_profile: "list(flat|tou_peak_offpeak|dynamic_spot|custom)"
@@ -51,3 +54,6 @@ schema:
   pv_dampening: "float(0.1,1.5)"
   conformal_calibrate: bool
   auto_publish: bool
+  inference_backend: "list(torch|onnx_int8)"
+  onnx_model_path: "str?"
+  onnx_quantization: "list(int8|uint8|fp16|fp32)"

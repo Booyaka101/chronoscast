@@ -12,7 +12,7 @@
       }
     } catch {}
   </script>
-  <title>ChronosCast v1.1.0 | Local Text-Steered Energy Forecaster</title>
+  <title>ChronosCast v1.2.0 | Local Text-Steered Energy Forecaster</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -41,6 +41,9 @@
           <button type="button" role="tab" id="nav-tab-integrations" aria-selected="false" tabindex="-1" data-panel="view-integrations">
             Integrations
           </button>
+          <button type="button" role="tab" id="nav-tab-mpc" aria-selected="false" tabindex="-1" data-panel="view-mpc">
+            Optimizer
+          </button>
         </div>
       </nav>
 
@@ -54,7 +57,7 @@
           <div class="popover-title">Runtime Diagnostics</div>
           <dl class="popover-dl">
             <div><dt>Status</dt><dd id="pop-health">Connecting...</dd></div>
-            <div><dt>Version</dt><dd id="pop-version">v1.1.0</dd></div>
+            <div><dt>Version</dt><dd id="pop-version">v1.2.0</dd></div>
             <div><dt>Model</dt><dd id="pop-model">--</dd></div>
             <div><dt>Compute</dt><dd id="pop-device">--</dd></div>
             <div><dt>VRAM</dt><dd id="pop-vram">--</dd></div>
@@ -532,6 +535,245 @@
         </div>
       </section>
     </section>
+
+    <!-- TAB 4: OPTIMIZER (MPC) -->
+    <section id="view-mpc" role="tabpanel" aria-labelledby="nav-tab-mpc" class="view-panel" hidden>
+      <section class="card" aria-labelledby="mpc-heading">
+        <div class="panel-header">
+          <div>
+            <div class="heading-badge-row">
+              <h2 id="mpc-heading">MPC Energy Optimizer</h2>
+              <span class="cal-mode-badge" id="mpc-solver-badge">HiGHS MILP</span>
+            </div>
+            <p class="panel-hint" id="mpc-context-meta">Optimize battery, EV charging, and deferrable loads over the active forecast.</p>
+          </div>
+          <div class="panel-actions-row">
+            <button type="button" id="run-mpc-btn" class="btn btn-primary btn-sm">Run MPC Optimizer</button>
+          </div>
+        </div>
+
+        <div id="mpc-unavailable-banner" class="mpc-alert" role="note" hidden>
+          HiGHS MILP solver is unavailable on this worker. Install the optional MPC extra with
+          <code>pip install "chronoscast[mpc]"</code> and restart ChronosCast.
+        </div>
+
+        <div class="mpc-metrics" aria-label="MPC optimization KPIs">
+          <div class="cal-stat">
+            <span class="metric-label">Optimized Cost</span>
+            <strong id="mpc-kpi-opt-cost">--</strong>
+          </div>
+          <div class="cal-stat">
+            <span class="metric-label">Baseline Cost</span>
+            <strong id="mpc-kpi-base-cost">--</strong>
+          </div>
+          <div class="cal-stat">
+            <span class="metric-label">Savings</span>
+            <strong id="mpc-kpi-savings">--</strong>
+          </div>
+          <div class="cal-stat">
+            <span class="metric-label">Final SoC</span>
+            <strong id="mpc-kpi-final-soc">--</strong>
+          </div>
+          <div class="cal-stat">
+            <span class="metric-label">Max Reserve</span>
+            <strong id="mpc-kpi-max-reserve">--</strong>
+          </div>
+        </div>
+
+        <div class="mpc-controls">
+          <div class="options-grid">
+            <div class="field">
+              <label for="mpc-battery-capacity">Battery Capacity (kWh)</label>
+              <input id="mpc-battery-capacity" type="number" step="0.5" min="0" value="13.5">
+            </div>
+            <div class="field">
+              <label for="mpc-soc-init">Initial SoC (%)</label>
+              <input id="mpc-soc-init" type="number" step="1" min="0" max="100" value="50">
+            </div>
+            <div class="field">
+              <label for="mpc-soc-min">Min SoC (%)</label>
+              <input id="mpc-soc-min" type="number" step="1" min="0" max="100" value="10">
+            </div>
+            <div class="field">
+              <label for="mpc-soc-max">Max SoC (%)</label>
+              <input id="mpc-soc-max" type="number" step="1" min="0" max="100" value="95">
+            </div>
+            <div class="field">
+              <label for="mpc-max-charge">Max Charge (kW)</label>
+              <input id="mpc-max-charge" type="number" step="0.1" min="0" value="5.0">
+            </div>
+            <div class="field">
+              <label for="mpc-max-discharge">Max Discharge (kW)</label>
+              <input id="mpc-max-discharge" type="number" step="0.1" min="0" value="5.0">
+            </div>
+            <div class="field">
+              <label for="mpc-uncertainty-mode">Uncertainty Mode</label>
+              <select id="mpc-uncertainty-mode">
+                <option value="chance_constrained" selected>Chance-constrained</option>
+                <option value="expected">Expected (p50)</option>
+                <option value="worst_case">Worst-case (p90/p10)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="mpc-chance-alpha">Chance Alpha (0-1)</label>
+              <input id="mpc-chance-alpha" type="number" step="0.05" min="0" max="1" value="0.8">
+            </div>
+          </div>
+
+          <div class="mpc-toggle-block">
+            <label class="checkbox-label" for="mpc-ev-enabled">
+              <input type="checkbox" id="mpc-ev-enabled">
+              <span>Include EV Charging Deadline</span>
+            </label>
+            <div id="mpc-ev-fields" class="options-grid mpc-subgrid" hidden>
+              <div class="field">
+                <label for="mpc-ev-capacity">EV Capacity (kWh)</label>
+                <input id="mpc-ev-capacity" type="number" step="1" min="1" value="60">
+              </div>
+              <div class="field">
+                <label for="mpc-ev-init-soc">EV Initial SoC (%)</label>
+                <input id="mpc-ev-init-soc" type="number" step="1" min="0" max="100" value="30">
+              </div>
+              <div class="field">
+                <label for="mpc-ev-target-soc">EV Target SoC (%)</label>
+                <input id="mpc-ev-target-soc" type="number" step="1" min="0" max="100" value="80">
+              </div>
+              <div class="field">
+                <label for="mpc-ev-max-kw">EV Max Charge (kW)</label>
+                <input id="mpc-ev-max-kw" type="number" step="0.1" min="0.5" value="7.4">
+              </div>
+              <div class="field">
+                <label for="mpc-ev-departure">Departure Step (blank = end)</label>
+                <input id="mpc-ev-departure" type="number" step="1" min="1" placeholder="end">
+              </div>
+            </div>
+          </div>
+
+          <div class="mpc-toggle-block">
+            <label class="checkbox-label" for="mpc-def-enabled">
+              <input type="checkbox" id="mpc-def-enabled">
+              <span>Include Deferrable Load (Heat Pump / Hot Water)</span>
+            </label>
+            <div id="mpc-def-fields" class="options-grid mpc-subgrid" hidden>
+              <div class="field">
+                <label for="mpc-def-name">Load Name</label>
+                <input id="mpc-def-name" type="text" value="heat_pump" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="mpc-def-power">Power (kW)</label>
+                <input id="mpc-def-power" type="number" step="0.1" min="0.1" value="2.5">
+              </div>
+              <div class="field">
+                <label for="mpc-def-duration">Duration (steps)</label>
+                <input id="mpc-def-duration" type="number" step="1" min="1" value="3">
+              </div>
+              <div class="field">
+                <label for="mpc-def-start">Window Start Step</label>
+                <input id="mpc-def-start" type="number" step="1" min="0" value="0">
+              </div>
+              <div class="field">
+                <label for="mpc-def-end">Window End Step (blank = end)</label>
+                <input id="mpc-def-end" type="number" step="1" min="1" placeholder="end">
+              </div>
+              <div class="field field-check">
+                <label class="checkbox-label" for="mpc-def-binary">
+                  <input type="checkbox" id="mpc-def-binary" checked>
+                  <span>Binary On/Off</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="mpc-chart-heading">
+        <div class="chart-header">
+          <div class="chart-title-group">
+            <h2 id="mpc-chart-heading">Battery SoC &amp; Dispatch Schedule</h2>
+            <p class="chart-subtitle" id="mpc-chart-subtitle">No MPC schedule computed yet.</p>
+          </div>
+          <div class="legend-row mpc-legend" aria-label="MPC chart legend">
+            <span class="legend-item">
+              <span class="swatch swatch-box" style="--swatch-color: var(--green)"></span>
+              Discharge (kW)
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-box" style="--swatch-color: var(--accent)"></span>
+              Charge (kW)
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-box" style="--swatch-color: var(--amber)"></span>
+              EV Charge (kW)
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-line" style="--swatch-color: var(--violet)"></span>
+              Battery SoC (%)
+            </span>
+          </div>
+        </div>
+        <div class="chart-stage" id="mpc-chart-stage">
+          <svg id="mpc-chart" viewBox="0 0 1160 290" role="img" aria-label="MPC battery state of charge and charge/discharge dispatch chart">
+            <title>ChronosCast MPC Battery SoC and Dispatch Chart</title>
+          </svg>
+        </div>
+      </section>
+
+      <section class="card inspector-panel" aria-labelledby="mpc-export-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="mpc-export-heading">Schedule Payloads &amp; Publishing</h2>
+            <p class="panel-hint">Preview Home Assistant sensor, MQTT Discovery, and EMHASS schedule exports.</p>
+          </div>
+          <div class="publish-actions">
+            <button type="button" id="publish-mpc-btn" class="btn btn-primary btn-sm" disabled>Push MPC Sensor to HA</button>
+          </div>
+        </div>
+
+        <div class="tabs">
+          <div role="tablist" aria-label="MPC export payload views" class="tablist" data-tabgroup="mpc-sub">
+            <button type="button" role="tab" id="tab-mpc-ha" aria-selected="true" tabindex="0" data-panel="panel-mpc-ha">
+              HA Sensor Payload
+            </button>
+            <button type="button" role="tab" id="tab-mpc-mqtt" aria-selected="false" tabindex="-1" data-panel="panel-mpc-mqtt">
+              MQTT + Discovery
+            </button>
+            <button type="button" role="tab" id="tab-mpc-emhass" aria-selected="false" tabindex="-1" data-panel="panel-mpc-emhass">
+              EMHASS Schedule
+            </button>
+          </div>
+
+          <div id="panel-mpc-ha" role="tabpanel" aria-labelledby="tab-mpc-ha" class="tabpanel">
+            <div class="panel-inner">
+              <div class="code-toolbar">
+                <span class="code-meta" id="mpc-ha-meta">POST /api/states/sensor.chronoscast_mpc_schedule</span>
+                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-ha-json">Copy</button>
+              </div>
+              <pre id="mpc-ha-json" class="json-view">Run MPC Optimizer to generate the Home Assistant sensor payload.</pre>
+            </div>
+          </div>
+
+          <div id="panel-mpc-mqtt" role="tabpanel" aria-labelledby="tab-mpc-mqtt" class="tabpanel" hidden>
+            <div class="panel-inner">
+              <div class="code-toolbar">
+                <span class="code-meta">chronoscast/mpc state, schedule, and HA Discovery messages</span>
+                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-mqtt-json">Copy</button>
+              </div>
+              <pre id="mpc-mqtt-json" class="json-view">Run MPC Optimizer to generate MQTT Discovery messages.</pre>
+            </div>
+          </div>
+
+          <div id="panel-mpc-emhass" role="tabpanel" aria-labelledby="tab-mpc-emhass" class="tabpanel" hidden>
+            <div class="panel-inner">
+              <div class="code-toolbar">
+                <span class="code-meta">EMHASS P_batt, P_grid, SOC_opt schedule export (Watts)</span>
+                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-emhass-json">Copy</button>
+              </div>
+              <pre id="mpc-emhass-json" class="json-view">Run MPC Optimizer to generate the EMHASS schedule export.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
   </main>
 
   <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
@@ -696,7 +938,7 @@
   </dialog>
 
   <footer class="footer">
-    <span>ChronosCast v1.1.0 | Local Chronos-3 Inference &middot; Weather data by Open-Meteo.com (CC BY 4.0)</span>
+    <span>ChronosCast v1.2.0 | Local Chronos-3 Inference &middot; Weather data by Open-Meteo.com (CC BY 4.0)</span>
   </footer>
 
   <script src="app.js" defer></script>

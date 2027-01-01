@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Added `inference_backend`, `onnx_model_path`, and `onnx_quantization` options to `config.yaml` and `run.sh`.
+- Wired the built-in HiGHS MILP MPC optimizer into the web dashboard's new `Optimizer` tab with battery SoC/dispatch SVG chart and `POST /api/publish/mpc`.
+- Fixed dropped EMHASS tariff vectors, dropped HAFO `tariff_summary`/`mpc_schedule` fields, and sub-hourly calibration scoring (`15m`/`30m`/`60m`).
+
 ## 1.1.0
 
 - Added built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimization (`POST /api/optimize/mpc`) with HA sensor, MQTT + Discovery, and EMHASS schedule exports.

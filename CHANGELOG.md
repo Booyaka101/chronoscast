@@ -5,6 +5,19 @@ All notable changes to ChronosCast are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2027-01-01
+
+### Added
+- Interactive `Optimizer` (MPC) 4th dashboard tab (`static/index.html`, `app.js`, `styles.css`) calling relative `api/optimize/mpc` and `api/publish/mpc` (HA Ingress safe) with battery, EV charging deadline, and deferrable load controls, 5 KPI cards, non-overlapping inline SVG SoC and dispatch chart, HA/MQTT/EMHASS payload tabs, stale-schedule reset on forecast change, and clean disabled state with install hint when `health.mpc_available` is false.
+- `POST /api/publish/mpc` endpoint (`models.py`, `server.py`) backed by a shared `_publish_ha_sensor` helper to publish `build_ha_mpc_sensor_payload()` to Home Assistant.
+- CLI flags `--mpc-config` and `--inference-backend {torch,onnx_int8}` on `chronoscast forecast` and `publish`, `--output mpc` on `forecast` (exiting 2 cleanly when SciPy or ONNX is unavailable), and MPC sensor publishing on `publish`.
+- HACS optional config/options fields (`step_minutes`, `tariff_profile`, `timezone`, `enable_mpc`, `battery_capacity_kwh`) with matching `strings.json`/`translations/en.json` and `ChronosCastMpcScheduleSensor` in `custom_components/chronoscast/sensor.py`.
+- HAOS add-on `inference_backend`, `onnx_model_path`, and `onnx_quantization` options in `chronoscast_addon/config.yaml`, `run.sh`, and `DOCS.md`.
+
+### Fixed
+- Forward `load_cost_forecast` and `prod_price_forecast` in `POST /api/publish/emhass`, and optional `tariff_summary` and `mpc_schedule` in `POST /api/publish/hafo`, while updating dashboard `publishEmhass` and `publishHafo` to send full payloads.
+- Read `forecast_runs.step_minutes` in `CalibrationStore.auto_score_pending_runs` (with median forecast timestamp diff fallback snapped to `{15, 30, 60}`, default `60`) and pass `step_minutes` through `_build_ha_actuals_fetcher` to both `load_ha_sqlite` and `load_ha_rest` instead of hardcoding `60`. Legacy 3-arg fetchers remain supported via signature inspection.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

@@ -14,9 +14,15 @@ import uvicorn
 
 from chronoscast.calibration import CalibrationStore
 from chronoscast.config import Settings, get_settings
+from chronoscast.forecaster import OnnxRuntimeUnavailableError
 from chronoscast.ingest_ha import load_ha_history
-from chronoscast.models import ForecastRequest
-from chronoscast.publishers import push_emhass_mpc, push_hafo_sensor
+from chronoscast.models import ForecastRequest, MpcConfig
+from chronoscast.optimizer import OptimizerUnavailableError
+from chronoscast.publishers import (
+    build_ha_mpc_sensor_payload,
+    push_emhass_mpc,
+    push_hafo_sensor,
+)
 from chronoscast.server import (
     RESERVED_PORT,
     create_app,
@@ -35,6 +41,7 @@ def _override_settings(
     ha_url: str | None = None,
     ha_token: str | None = None,
     emhass_url: str | None = None,
+    inference_backend: str | None = None,
 ) -> Settings:
     updates: dict[str, Any] = {}
     if host is not None:
@@ -51,9 +58,23 @@ def _override_settings(
         updates["ha_token"] = ha_token
     if emhass_url is not None:
         updates["emhass_url"] = emhass_url
+    if inference_backend is not None:
+        updates["inference_backend"] = inference_backend
     if not updates:
         return settings
     return settings.model_copy(update=updates)
+
+
+def _load_mpc_config(mpc_config_path: str | None) -> MpcConfig | None:
+    if not mpc_config_path:
+        return None
+    path = Path(mpc_config_path)
+    if not path.is_file():
+        raise ValueError(f"MPC config file not found: {path}")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("MPC config JSON must be an object.")
+    return MpcConfig.model_validate(raw)
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -86,7 +107,16 @@ def _cmd_forecast(args: argparse.Namespace) -> int:
         get_settings(),
         model=args.model,
         device=args.device,
+        inference_backend=args.inference_backend,
     )
+    try:
+        mpc_config = _load_mpc_config(args.mpc_config)
+    except Exception as exc:
+        print(f"Error: invalid --mpc-config: {exc}", file=sys.stderr)
+        return 2
+    if args.output == "mpc" and mpc_config is None:
+        mpc_config = MpcConfig()
+
     use_demo = not args.live and args.csv is None
     req = ForecastRequest(
         entity_id=args.entity,
@@ -94,18 +124,29 @@ def _cmd_forecast(args: argparse.Namespace) -> int:
         step_minutes=args.step_minutes,
         scenario_text=args.scenario,
         model_id=args.model,
+        inference_backend=args.inference_backend,
         tariff_per_kwh=args.tariff,
         tariff_profile=args.tariff_profile or settings.tariff_profile,
         pv_dampening=args.pv_dampening if args.pv_dampening is not None else settings.pv_dampening,
         conformal_calibrate=bool(args.conformal or settings.conformal_calibrate),
         timezone=args.timezone or settings.timezone,
         use_demo=use_demo,
+        mpc_config=mpc_config,
     )
-    response = run_forecast_pipeline(req, settings, csv_path=args.csv)
+    try:
+        response = run_forecast_pipeline(req, settings, csv_path=args.csv)
+    except (OptimizerUnavailableError, OnnxRuntimeUnavailableError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     if args.output == "hafo":
         print(response.hafo_payload.model_dump_json(indent=2))
     elif args.output == "emhass":
         print(response.emhass_payload.model_dump_json(indent=2))
+    elif args.output == "mpc":
+        if response.mpc_schedule is None:
+            print("Error: MPC schedule was not produced.", file=sys.stderr)
+            return 2
+        print(response.mpc_schedule.model_dump_json(indent=2))
     else:
         print(response.model_dump_json(indent=2))
     return 0
@@ -119,6 +160,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         ha_url=args.ha_url,
         ha_token=args.ha_token,
         emhass_url=args.emhass_url,
+        inference_backend=args.inference_backend,
     )
     ha_url = (settings.ha_url or "").strip()
     ha_token = (settings.ha_token or "").strip()
@@ -132,14 +174,30 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         )
         return 1
 
+    try:
+        mpc_config = _load_mpc_config(args.mpc_config)
+    except Exception as exc:
+        print(f"Error: invalid --mpc-config: {exc}", file=sys.stderr)
+        return 2
+
     req = ForecastRequest(
         entity_id=args.entity,
         horizon_hours=args.horizon,
         scenario_text=args.scenario,
+        inference_backend=args.inference_backend,
         use_demo=not args.live,
         tariff_per_kwh=settings.tariff_per_kwh,
+        tariff_profile=settings.tariff_profile,
+        export_tariff_per_kwh=settings.export_tariff_per_kwh,
+        standing_charge_per_day=settings.standing_charge_per_day,
+        timezone=settings.timezone,
+        mpc_config=mpc_config,
     )
-    response = run_forecast_pipeline(req, settings)
+    try:
+        response = run_forecast_pipeline(req, settings)
+    except (OptimizerUnavailableError, OnnxRuntimeUnavailableError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     summary: dict[str, Any] = {"entity_id": response.entity_id, "published": {}}
 
     if ha_url and ha_token:
@@ -148,6 +206,12 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             ha_url,
             ha_token,
         )
+        if response.mpc_schedule is not None:
+            summary["published"]["mpc"] = push_hafo_sensor(
+                build_ha_mpc_sensor_payload(response.mpc_schedule),
+                ha_url,
+                ha_token,
+            )
     if emhass_url:
         summary["published"]["emhass"] = push_emhass_mpc(
             response.emhass_payload,
@@ -265,10 +329,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="IANA timezone for tariff evaluation (e.g. UTC, Australia/Sydney).",
     )
+    p_forecast.add_argument(
+        "--inference-backend",
+        choices=["torch", "onnx_int8"],
+        default=None,
+        help="Inference backend override (torch or onnx_int8).",
+    )
+    p_forecast.add_argument(
+        "--mpc-config",
+        default=None,
+        help="Path to JSON file matching MpcConfig to run the HiGHS MILP MPC optimizer.",
+    )
     p_forecast.add_argument("--live", action="store_true", help="Fetch live history from Home Assistant.")
     p_forecast.add_argument(
         "--output",
-        choices=["json", "hafo", "emhass"],
+        choices=["json", "hafo", "emhass", "mpc"],
         default="json",
         help="Output payload format.",
     )
@@ -283,6 +358,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_publish.add_argument("--entity", default="sensor.home_power", help="Source Home Assistant entity ID.")
     p_publish.add_argument("--model", default=None, help="Chronos-3 model ID override.")
     p_publish.add_argument("--device", choices=["auto", "cuda", "cpu"], default=None)
+    p_publish.add_argument(
+        "--inference-backend",
+        choices=["torch", "onnx_int8"],
+        default=None,
+        help="Inference backend override (torch or onnx_int8).",
+    )
+    p_publish.add_argument(
+        "--mpc-config",
+        default=None,
+        help="Path to JSON file matching MpcConfig to also publish the MPC schedule sensor.",
+    )
     p_publish.add_argument("--live", action="store_true", help="Fetch live history from Home Assistant.")
     p_publish.set_defaults(func=_cmd_publish)
 
