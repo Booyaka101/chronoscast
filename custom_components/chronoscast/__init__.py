@@ -26,12 +26,25 @@ CONF_ENTITY_ID = "entity_id"
 CONF_PV_ENTITY_ID = "pv_entity_id"
 CONF_TARIFF_PER_KWH = "tariff_per_kwh"
 CONF_SCAN_INTERVAL_MINUTES = "scan_interval_minutes"
+CONF_STEP_MINUTES = "step_minutes"
+CONF_TARIFF_PROFILE = "tariff_profile"
+CONF_TIMEZONE = "timezone"
+CONF_ENABLE_MPC = "enable_mpc"
+CONF_BATTERY_CAPACITY_KWH = "battery_capacity_kwh"
 
 DEFAULT_WORKER_URL = "http://127.0.0.1:8790"
 DEFAULT_ENTITY_ID = "sensor.home_power"
 DEFAULT_PV_ENTITY_ID = "sensor.solar_power"
 DEFAULT_TARIFF_PER_KWH = 0.28
 DEFAULT_SCAN_INTERVAL_MINUTES = 30
+DEFAULT_STEP_MINUTES = 60
+DEFAULT_TARIFF_PROFILE = "tou_peak_offpeak"
+DEFAULT_TIMEZONE = "UTC"
+DEFAULT_ENABLE_MPC = False
+DEFAULT_BATTERY_CAPACITY_KWH = 13.5
+
+VALID_STEP_MINUTES = (15, 30, 60)
+VALID_TARIFF_PROFILES = ("flat", "tou_peak_offpeak", "dynamic_spot", "custom")
 
 
 class ChronosCastCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -45,6 +58,23 @@ class ChronosCastCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.pv_entity_id: str = cfg.get(CONF_PV_ENTITY_ID, DEFAULT_PV_ENTITY_ID)
         self.tariff_per_kwh: float = float(
             cfg.get(CONF_TARIFF_PER_KWH, DEFAULT_TARIFF_PER_KWH)
+        )
+        raw_step = cfg.get(CONF_STEP_MINUTES, DEFAULT_STEP_MINUTES)
+        try:
+            parsed_step = int(raw_step)
+        except (TypeError, ValueError):
+            parsed_step = DEFAULT_STEP_MINUTES
+        self.step_minutes: int = (
+            parsed_step if parsed_step in VALID_STEP_MINUTES else DEFAULT_STEP_MINUTES
+        )
+        raw_profile = str(cfg.get(CONF_TARIFF_PROFILE, DEFAULT_TARIFF_PROFILE)).strip()
+        self.tariff_profile: str = (
+            raw_profile if raw_profile in VALID_TARIFF_PROFILES else DEFAULT_TARIFF_PROFILE
+        )
+        self.timezone: str = str(cfg.get(CONF_TIMEZONE, DEFAULT_TIMEZONE)).strip() or DEFAULT_TIMEZONE
+        self.enable_mpc: bool = bool(cfg.get(CONF_ENABLE_MPC, DEFAULT_ENABLE_MPC))
+        self.battery_capacity_kwh: float = max(
+            0.0, float(cfg.get(CONF_BATTERY_CAPACITY_KWH, DEFAULT_BATTERY_CAPACITY_KWH))
         )
         scan_minutes = int(
             cfg.get(CONF_SCAN_INTERVAL_MINUTES, DEFAULT_SCAN_INTERVAL_MINUTES)
@@ -61,13 +91,19 @@ class ChronosCastCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch the latest load and solar forecast from the ChronosCast worker."""
         session = async_get_clientsession(self.hass)
-        payload = {
+        payload: dict[str, Any] = {
             "entity_id": self.entity_id_target,
             "pv_entity_id": self.pv_entity_id or None,
             "horizon_hours": 48,
-            "step_minutes": 60,
+            "step_minutes": self.step_minutes,
             "tariff_per_kwh": self.tariff_per_kwh,
+            "tariff_profile": self.tariff_profile,
+            "timezone": self.timezone,
         }
+        if self.enable_mpc:
+            payload["mpc_config"] = {
+                "battery_capacity_kwh": self.battery_capacity_kwh,
+            }
         url = f"{self.worker_url}/api/forecast"
         try:
             async with session.post(

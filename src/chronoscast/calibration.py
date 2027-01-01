@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import math
 import sqlite3
@@ -49,6 +50,71 @@ _STARTER_SCENARIOS: tuple[tuple[str, str, str, bool], ...] = (
         False,
     ),
 )
+
+
+_ALLOWED_STEP_MINUTES: tuple[int, ...] = (15, 30, 60)
+
+
+def normalize_step_minutes(
+    raw_step: Any,
+    forecast: list[ForecastPoint] | None = None,
+) -> int:
+    """Resolve a run's step resolution in {15, 30, 60}, falling back to forecast timestamp diffs."""
+    if raw_step is not None:
+        try:
+            parsed = int(raw_step)
+            if parsed in _ALLOWED_STEP_MINUTES:
+                return parsed
+        except (TypeError, ValueError):
+            pass
+
+    if forecast and len(forecast) >= 2:
+        diffs: list[float] = []
+        times = sorted(_parse_utc_naive(fp.time) for fp in forecast)
+        for prev_ts, next_ts in zip(times, times[1:]):
+            delta_min = (next_ts - prev_ts).total_seconds() / 60.0
+            if delta_min > 0:
+                diffs.append(delta_min)
+        if diffs:
+            median_min = float(np.median(diffs))
+            return min(_ALLOWED_STEP_MINUTES, key=lambda candidate: abs(candidate - median_min))
+
+    return 60
+
+
+def _call_actuals_fetcher(
+    fetch_actuals_fn: Callable[..., list[SeriesPoint]],
+    entity_id: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    step_minutes: int,
+) -> list[SeriesPoint]:
+    """Invoke legacy 3-arg or resolution-aware 4-arg actuals fetchers."""
+    try:
+        sig = inspect.signature(fetch_actuals_fn)
+    except (TypeError, ValueError):
+        return fetch_actuals_fn(entity_id, start_dt, end_dt)
+
+    params = list(sig.parameters.values())
+    if "step_minutes" in sig.parameters:
+        sm_param = sig.parameters["step_minutes"]
+        if sm_param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return fetch_actuals_fn(entity_id, start_dt, end_dt, step_minutes=step_minutes)
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(positional) >= 4 or any(
+        p.kind == inspect.Parameter.VAR_POSITIONAL for p in params
+    ):
+        return fetch_actuals_fn(entity_id, start_dt, end_dt, step_minutes)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        return fetch_actuals_fn(entity_id, start_dt, end_dt, step_minutes=step_minutes)
+    return fetch_actuals_fn(entity_id, start_dt, end_dt)
 
 
 def _parse_utc_naive(val: str | datetime | pd.Timestamp) -> pd.Timestamp:
@@ -250,6 +316,10 @@ class CalibrationStore:
             if "actuals_json" not in cols:
                 conn.execute(
                     "ALTER TABLE forecast_runs ADD COLUMN actuals_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "step_minutes" not in cols:
+                conn.execute(
+                    "ALTER TABLE forecast_runs ADD COLUMN step_minutes INTEGER NOT NULL DEFAULT 60"
                 )
             existing_count = conn.execute("SELECT COUNT(*) FROM saved_scenarios").fetchone()[0]
             if int(existing_count) == 0:
@@ -655,7 +725,7 @@ class CalibrationStore:
 
     def auto_score_pending_runs(
         self,
-        fetch_actuals_fn: Callable[[str, datetime, datetime], list[SeriesPoint]],
+        fetch_actuals_fn: Callable[..., list[SeriesPoint]],
         max_runs: int = 10,
         now_utc: datetime | None = None,
     ) -> tuple[int, int]:
@@ -669,7 +739,7 @@ class CalibrationStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT r.id, r.entity_id, r.forecast_json
+                SELECT r.id, r.entity_id, r.step_minutes, r.forecast_json
                 FROM forecast_runs r
                 LEFT JOIN calibration_metrics m ON m.run_id = r.id
                 WHERE m.id IS NULL AND r.model_id != 'demo-backtest'
@@ -692,7 +762,10 @@ class CalibrationStore:
                 continue
 
             entity_id = str(row["entity_id"])
-            actuals = fetch_actuals_fn(entity_id, start_dt, end_dt)
+            step_minutes = normalize_step_minutes(row["step_minutes"], forecast)
+            actuals = _call_actuals_fetcher(
+                fetch_actuals_fn, entity_id, start_dt, end_dt, step_minutes
+            )
             if not actuals:
                 continue
 

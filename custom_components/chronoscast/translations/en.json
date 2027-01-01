@@ -9,7 +9,12 @@
           "entity_id": "Household Load Sensor Entity ID",
           "pv_entity_id": "Solar PV Sensor Entity ID (optional)",
           "tariff_per_kwh": "Base Import Tariff (per kWh)",
-          "scan_interval_minutes": "Polling Interval (minutes)"
+          "scan_interval_minutes": "Polling Interval (minutes)",
+          "step_minutes": "Forecast Step Resolution (minutes)",
+          "tariff_profile": "Tariff Profile",
+          "timezone": "Tariff & Display Timezone (IANA)",
+          "enable_mpc": "Enable MPC Schedule Sensor",
+          "battery_capacity_kwh": "Home Battery Capacity (kWh)"
         }
       }
     },
@@ -29,7 +34,12 @@
           "entity_id": "Household Load Sensor Entity ID",
           "pv_entity_id": "Solar PV Sensor Entity ID (optional)",
           "tariff_per_kwh": "Base Import Tariff (per kWh)",
-          "scan_interval_minutes": "Polling Interval (minutes)"
+          "scan_interval_minutes": "Polling Interval (minutes)",
+          "step_minutes": "Forecast Step Resolution (minutes)",
+          "tariff_profile": "Tariff Profile",
+          "timezone": "Tariff & Display Timezone (IANA)",
+          "enable_mpc": "Enable MPC Schedule Sensor",
+          "battery_capacity_kwh": "Home Battery Capacity (kWh)"
         }
       }
     }

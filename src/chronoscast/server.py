@@ -27,7 +27,11 @@ from pydantic import BaseModel, ValidationError
 from starlette.datastructures import UploadFile
 
 from chronoscast import __version__
-from chronoscast.calibration import CalibrationStore, run_real_chronos_backtest
+from chronoscast.calibration import (
+    CalibrationStore,
+    normalize_step_minutes,
+    run_real_chronos_backtest,
+)
 from chronoscast.config import Settings, get_settings, save_settings
 from chronoscast.covariates import fetch_ha_calendar_events, fetch_weather_covariates
 from chronoscast.forecaster import (
@@ -57,10 +61,12 @@ from chronoscast.models import (
     ForecastPoint,
     ForecastRequest,
     ForecastResponse,
+    HafoSensorPayload,
     MpcScheduleResult,
     OptimizeMpcRequest,
     PublishEmhassRequest,
     PublishHafoRequest,
+    PublishMpcRequest,
     SavedScenario,
     SavedScenarioCreate,
     ScoreRunsResponse,
@@ -370,7 +376,12 @@ def _has_ha_actuals_source(settings: Settings) -> bool:
 
 
 def _build_ha_actuals_fetcher(settings: Settings):
-    def _fetch(entity_id: str, start_dt: datetime, end_dt: datetime) -> list[SeriesPoint]:
+    def _fetch(
+        entity_id: str,
+        start_dt: datetime,
+        end_dt: datetime,
+        step_minutes: int = 60,
+    ) -> list[SeriesPoint]:
         now_utc = datetime.now(timezone.utc)
         start_utc = (
             start_dt.replace(tzinfo=timezone.utc)
@@ -383,6 +394,7 @@ def _build_ha_actuals_fetcher(settings: Settings):
             else end_dt.astimezone(timezone.utc)
         )
         days = max(2, math.ceil((now_utc - start_utc).total_seconds() / 86400.0) + 1)
+        resolved_step = normalize_step_minutes(step_minutes)
 
         df: pd.DataFrame | None = None
         if settings.ha_db_path.strip() and Path(settings.ha_db_path).is_file():
@@ -391,7 +403,7 @@ def _build_ha_actuals_fetcher(settings: Settings):
                     settings.ha_db_path,
                     entity_id=entity_id,
                     days=days,
-                    step_minutes=60,
+                    step_minutes=resolved_step,
                 )
             except Exception as exc:
                 logger.debug("HA SQLite actuals lookup failed: %s", exc)
@@ -404,7 +416,7 @@ def _build_ha_actuals_fetcher(settings: Settings):
                     settings.ha_token,
                     entity_id=entity_id,
                     days=days,
-                    step_minutes=60,
+                    step_minutes=resolved_step,
                 )
             except Exception as exc:
                 logger.debug("HA REST actuals lookup failed: %s", exc)
@@ -1476,11 +1488,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return {"yaml": yaml_text}
 
-    @application.post("/api/publish/hafo")
-    def publish_hafo(req: PublishHafoRequest) -> dict[str, Any]:
+    def _publish_ha_sensor(
+        payload: HafoSensorPayload,
+        ha_url_override: str | None,
+        ha_token_override: str | None,
+        label: str,
+    ) -> dict[str, Any]:
         cfg: Settings = application.state.settings
-        ha_url = (req.ha_url or cfg.ha_url or "").strip()
-        ha_token = (req.ha_token or cfg.ha_token or "").strip()
+        ha_url = (ha_url_override or cfg.ha_url or "").strip()
+        ha_token = (ha_token_override or cfg.ha_token or "").strip()
         if not ha_url or not ha_token:
             raise HTTPException(
                 status_code=400,
@@ -1489,17 +1505,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "Provide ha_url and ha_token or set CHRONOSCAST_HA_URL and CHRONOSCAST_HA_TOKEN."
                 ),
             )
-        payload = build_hafo_payload(
-            entity_id=req.entity_id,
-            source_entity=req.source_entity,
-            forecast=req.forecast,
-        )
         try:
             ha_response = push_hafo_sensor(payload, ha_url, ha_token)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Failed to push HAFO sensor to Home Assistant: {exc}",
+                detail=f"Failed to push {label} to Home Assistant: {exc}",
             ) from exc
         return {
             "status": "published",
@@ -1507,6 +1518,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "state": payload.state,
             "ha_response": ha_response,
         }
+
+    @application.post("/api/publish/hafo")
+    def publish_hafo(req: PublishHafoRequest) -> dict[str, Any]:
+        payload = build_hafo_payload(
+            entity_id=req.entity_id,
+            source_entity=req.source_entity,
+            forecast=req.forecast,
+            tariff_summary=req.tariff_summary,
+            mpc_schedule=req.mpc_schedule,
+        )
+        return _publish_ha_sensor(payload, req.ha_url, req.ha_token, "HAFO sensor")
+
+    @application.post("/api/publish/mpc")
+    def publish_mpc(req: PublishMpcRequest) -> dict[str, Any]:
+        payload = build_ha_mpc_sensor_payload(
+            schedule=req.schedule,
+            entity_id=req.entity_id,
+        )
+        return _publish_ha_sensor(payload, req.ha_url, req.ha_token, "MPC sensor")
 
     @application.post("/api/publish/emhass")
     def publish_emhass(req: PublishEmhassRequest) -> dict[str, Any]:
@@ -1526,6 +1556,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             prediction_horizon=req.prediction_horizon,
             soc_init=req.soc_init,
             soc_final=req.soc_final,
+            load_cost_forecast=list(req.load_cost_forecast or []),
+            prod_price_forecast=list(req.prod_price_forecast or []),
         )
         try:
             emhass_response = push_emhass_mpc(payload, emhass_url)

@@ -31,6 +31,8 @@ async def async_setup_entry(
     entities: list[SensorEntity] = [ChronosCastLoadForecastSensor(coordinator, entry)]
     if coordinator.pv_entity_id:
         entities.append(ChronosCastSolarForecastSensor(coordinator, entry))
+    if coordinator.enable_mpc:
+        entities.append(ChronosCastMpcScheduleSensor(coordinator, entry))
     async_add_entities(entities)
 
 
@@ -210,3 +212,85 @@ class ChronosCastSolarForecastSensor(_BaseChronosCastForecastSensor):
             points=pv_points,
             last_update=hafo_attrs.get("last_forecast_update"),
         )
+
+
+def _battery_action(battery_net_kw: float) -> str:
+    if battery_net_kw > 1e-3:
+        return "discharge"
+    if battery_net_kw < -1e-3:
+        return "charge"
+    return "idle"
+
+
+class ChronosCastMpcScheduleSensor(_BaseChronosCastForecastSensor):
+    """Battery, EV, and deferrable load MPC dispatch schedule sensor."""
+
+    def __init__(
+        self, coordinator: ChronosCastCoordinator, entry: ConfigEntry
+    ) -> None:
+        super().__init__(
+            coordinator,
+            entry,
+            suffix="mpc_schedule",
+            name="ChronosCast MPC Schedule",
+        )
+
+    def _schedule(self) -> dict[str, Any] | None:
+        data = self.coordinator.data or {}
+        sched = data.get("mpc_schedule")
+        return sched if isinstance(sched, dict) else None
+
+    @property
+    def native_value(self) -> float | None:
+        sched = self._schedule()
+        if sched is None:
+            return None
+        steps = sched.get("steps") or []
+        if not steps:
+            return 0.0
+        return round(float(steps[0].get("battery_net_kw", 0.0)), 4)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        sched = self._schedule()
+        if sched is None:
+            return {"status": "unavailable", "attribution": self._attribution()}
+
+        steps = sched.get("steps") or []
+        first_net = float(steps[0].get("battery_net_kw", 0.0)) if steps else 0.0
+        deferrable_names = sorted((steps[0].get("deferrable_kw") or {}).keys()) if steps else []
+        return {
+            "status": sched.get("status"),
+            "solver": sched.get("solver"),
+            "uncertainty_mode": sched.get("uncertainty_mode"),
+            "chance_alpha": sched.get("chance_alpha"),
+            "currency": sched.get("currency"),
+            "current_action": _battery_action(first_net),
+            "optimized_cost": sched.get("optimized_cost"),
+            "baseline_cost": sched.get("baseline_cost"),
+            "savings": sched.get("savings"),
+            "min_soc": sched.get("min_soc"),
+            "max_soc": sched.get("max_soc"),
+            "final_soc": sched.get("final_soc"),
+            "max_reserve_kwh": sched.get("max_reserve_kwh"),
+            "reserve_shortfall_kwh": sched.get("reserve_shortfall_kwh"),
+            "battery_schedule": [
+                {
+                    "time": s.get("time"),
+                    "battery_net_kw": s.get("battery_net_kw"),
+                    "charge_kw": s.get("battery_charge_kw"),
+                    "discharge_kw": s.get("battery_discharge_kw"),
+                }
+                for s in steps
+            ],
+            "soc_schedule": [{"time": s.get("time"), "soc": s.get("soc")} for s in steps],
+            "ev_schedule": [{"time": s.get("time"), "kw": s.get("ev_charge_kw")} for s in steps],
+            "deferrable_schedules": {
+                name: [
+                    {"time": s.get("time"), "kw": (s.get("deferrable_kw") or {}).get(name, 0.0)}
+                    for s in steps
+                ]
+                for name in deferrable_names
+            },
+            "attribution": self._attribution(),
+        }

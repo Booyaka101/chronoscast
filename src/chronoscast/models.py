@@ -403,6 +403,15 @@ class PublishHafoRequest(BaseModel):
     entity_id: str = "sensor.chronoscast_home_power_forecast"
     source_entity: str = "sensor.home_power"
     forecast: list[ForecastPoint]
+    tariff_summary: TariffSummary | None = None
+    mpc_schedule: MpcScheduleResult | None = None
+    ha_url: str | None = None
+    ha_token: str | None = None
+
+
+class PublishMpcRequest(BaseModel):
+    schedule: MpcScheduleResult
+    entity_id: str = "sensor.chronoscast_mpc_schedule"
     ha_url: str | None = None
     ha_token: str | None = None
 
@@ -414,3 +423,5 @@ class PublishEmhassRequest(BaseModel):
     prediction_horizon: int
     soc_init: float | None = None
     soc_final: float | None = None
+    load_cost_forecast: list[float] | None = None
+    prod_price_forecast: list[float] | None = None

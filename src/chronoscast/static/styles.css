@@ -705,6 +705,13 @@ body {
   border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
 }
 
+.swatch-box {
+  block-size: 9px;
+  border-radius: 2px;
+  background: var(--swatch-color);
+  opacity: 0.85;
+}
+
 .swatch-tier-bar {
   display: inline-block;
   inline-size: 22px;
@@ -1225,6 +1232,13 @@ body {
   border-color: var(--accent);
 }
 
+.btn-primary:disabled {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+  opacity: 1;
+}
+
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-strong);
 }
@@ -1305,6 +1319,51 @@ body {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
   margin-block-end: 0.85rem;
+}
+
+.mpc-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-block-end: 0.85rem;
+}
+
+.mpc-alert {
+  margin-block-end: 0.85rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--amber) 45%, var(--border));
+  border-inline-start: 3px solid var(--amber);
+  background: color-mix(in oklab, var(--amber) 10%, var(--surface-input));
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.mpc-controls {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.mpc-toggle-block {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.65rem;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.mpc-subgrid {
+  padding-inline-start: 0.15rem;
+}
+
+.mpc-legend {
+  margin-block-end: 0;
+}
+
+#mpc-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-block-size: 300px;
 }
 
 .cal-stat {
@@ -1731,7 +1790,8 @@ dialog::backdrop {
   .action-strip,
   .aggregates-strip,
   .chart-stats-strip,
-  .cal-metrics {
+  .cal-metrics,
+  .mpc-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1744,7 +1804,8 @@ dialog::backdrop {
   .action-strip,
   .aggregates-strip,
   .chart-stats-strip,
-  .cal-metrics {
+  .cal-metrics,
+  .mpc-metrics {
     grid-template-columns: 1fr;
   }
 

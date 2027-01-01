@@ -6,6 +6,7 @@
 
   const state = {
     forecast: null,
+    mpcResult: null,
     calibration: null,
     scenarios: [],
     horizonHours: 48,
@@ -159,6 +160,45 @@
     downloadCsvBtn: document.getElementById("download-csv-btn"),
     publishHafoBtn: document.getElementById("publish-hafo-btn"),
     publishEmhassBtn: document.getElementById("publish-emhass-btn"),
+    mpcSolverBadge: document.getElementById("mpc-solver-badge"),
+    mpcContextMeta: document.getElementById("mpc-context-meta"),
+    mpcUnavailableBanner: document.getElementById("mpc-unavailable-banner"),
+    runMpcBtn: document.getElementById("run-mpc-btn"),
+    mpcKpiOptCost: document.getElementById("mpc-kpi-opt-cost"),
+    mpcKpiBaseCost: document.getElementById("mpc-kpi-base-cost"),
+    mpcKpiSavings: document.getElementById("mpc-kpi-savings"),
+    mpcKpiFinalSoc: document.getElementById("mpc-kpi-final-soc"),
+    mpcKpiMaxReserve: document.getElementById("mpc-kpi-max-reserve"),
+    mpcBatteryCapacity: document.getElementById("mpc-battery-capacity"),
+    mpcSocInit: document.getElementById("mpc-soc-init"),
+    mpcSocMin: document.getElementById("mpc-soc-min"),
+    mpcSocMax: document.getElementById("mpc-soc-max"),
+    mpcMaxCharge: document.getElementById("mpc-max-charge"),
+    mpcMaxDischarge: document.getElementById("mpc-max-discharge"),
+    mpcUncertaintyMode: document.getElementById("mpc-uncertainty-mode"),
+    mpcChanceAlpha: document.getElementById("mpc-chance-alpha"),
+    mpcEvEnabled: document.getElementById("mpc-ev-enabled"),
+    mpcEvFields: document.getElementById("mpc-ev-fields"),
+    mpcEvCapacity: document.getElementById("mpc-ev-capacity"),
+    mpcEvInitSoc: document.getElementById("mpc-ev-init-soc"),
+    mpcEvTargetSoc: document.getElementById("mpc-ev-target-soc"),
+    mpcEvMaxKw: document.getElementById("mpc-ev-max-kw"),
+    mpcEvDeparture: document.getElementById("mpc-ev-departure"),
+    mpcDefEnabled: document.getElementById("mpc-def-enabled"),
+    mpcDefFields: document.getElementById("mpc-def-fields"),
+    mpcDefName: document.getElementById("mpc-def-name"),
+    mpcDefPower: document.getElementById("mpc-def-power"),
+    mpcDefDuration: document.getElementById("mpc-def-duration"),
+    mpcDefStart: document.getElementById("mpc-def-start"),
+    mpcDefEnd: document.getElementById("mpc-def-end"),
+    mpcDefBinary: document.getElementById("mpc-def-binary"),
+    mpcChartSvg: document.getElementById("mpc-chart"),
+    mpcChartSubtitle: document.getElementById("mpc-chart-subtitle"),
+    publishMpcBtn: document.getElementById("publish-mpc-btn"),
+    mpcHaMeta: document.getElementById("mpc-ha-meta"),
+    mpcHaJson: document.getElementById("mpc-ha-json"),
+    mpcMqttJson: document.getElementById("mpc-mqtt-json"),
+    mpcEmhassJson: document.getElementById("mpc-emhass-json"),
     actionBanner: document.getElementById("action-banner"),
   };
 
@@ -426,6 +466,17 @@
     if (health?.tariff_profile && els.tariffProfileSelect) {
       els.tariffProfileSelect.value = health.tariff_profile;
       updateOptionsSummary();
+    }
+    const mpcUnavailable = Boolean(health && health.mpc_available === false);
+    if (els.mpcUnavailableBanner) {
+      els.mpcUnavailableBanner.hidden = !mpcUnavailable;
+    }
+    if (els.runMpcBtn) {
+      els.runMpcBtn.disabled = mpcUnavailable;
+    }
+    if (els.mpcSolverBadge) {
+      els.mpcSolverBadge.textContent = mpcUnavailable ? "Solver Missing" : "HiGHS MILP";
+      els.mpcSolverBadge.classList.toggle("is-live", !mpcUnavailable);
     }
   }
 
@@ -1527,6 +1578,9 @@
       : "";
     const conformalNote = data.conformal_applied ? " · Conformal ON" : "";
     els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m · ${tzShort}${pvNote}${conformalNote}`;
+    if (els.mpcContextMeta) {
+      els.mpcContextMeta.textContent = `Active forecast: ${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m step · ${(data.steered || []).length} points`;
+    }
 
     const hasSteered = Boolean((data.statements || []).length > 0 || els.scenarioInput.value.trim());
     els.resetScenarioBtn.hidden = !hasSteered;
@@ -1854,6 +1908,323 @@
       state.haYamlLoaded = true;
     } catch (err) {
       els.haYamlView.textContent = `# Failed to load HA snippet: ${err.message}`;
+    }
+  }
+
+  function renderMpcChart(schedule) {
+    const svg = els.mpcChartSvg;
+    if (!svg) return;
+    svg.replaceChildren(svgEl("title", {}, "ChronosCast MPC Battery SoC and Dispatch Chart"));
+    const steps = schedule?.steps || [];
+    if (steps.length === 0) {
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: 580,
+            y: 145,
+            fill: "var(--text-muted)",
+            "font-size": "13",
+            "text-anchor": "middle",
+          },
+          "Run MPC Optimizer to compute battery SoC and dispatch schedule."
+        )
+      );
+      return;
+    }
+
+    const w = 1160;
+    const h = 290;
+    const pad = { top: 20, right: 56, bottom: 38, left: 56 };
+    const plotW = w - pad.left - pad.right;
+    const plotH = h - pad.top - pad.bottom;
+
+    const maxPos = Math.max(
+      1.0,
+      ...steps.map((s) => Math.max(Number(s.battery_discharge_kw || 0), Number(s.ev_charge_kw || 0)))
+    );
+    const maxNeg = Math.max(1.0, ...steps.map((s) => Number(s.battery_charge_kw || 0)));
+    const pMax = Math.ceil(maxPos * 1.15);
+    const pMin = -Math.ceil(maxNeg * 1.15);
+    const spanP = Math.max(1.0, pMax - pMin);
+
+    const xSlot = plotW / Math.max(1, steps.length);
+    const xCenter = (i) => pad.left + (i + 0.5) * xSlot;
+    const yPower = (kw) => pad.top + plotH - ((kw - pMin) / spanP) * plotH;
+    const ySoc = (soc) => pad.top + plotH - Math.max(0, Math.min(1, soc)) * plotH;
+    const zeroY = yPower(0);
+
+    for (let i = 0; i <= 4; i += 1) {
+      const pVal = pMin + (spanP / 4) * i;
+      const y = yPower(pVal);
+      svg.appendChild(
+        svgEl("line", {
+          x1: pad.left,
+          y1: y.toFixed(1),
+          x2: w - pad.right,
+          y2: y.toFixed(1),
+          stroke: "var(--chart-grid)",
+          "stroke-width": Math.abs(pVal) < 0.01 ? "1.5" : "1",
+        })
+      );
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: pad.left - 8,
+            y: (y + 4).toFixed(1),
+            fill: "var(--text-muted)",
+            "font-size": "10.5",
+            "font-family": "ui-monospace, monospace",
+            "text-anchor": "end",
+          },
+          `${pVal.toFixed(1)} kW`
+        )
+      );
+
+      const socPct = i * 25;
+      const ys = ySoc(socPct / 100);
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: w - pad.right + 8,
+            y: (ys + 4).toFixed(1),
+            fill: "var(--violet)",
+            "font-size": "10.5",
+            "font-family": "ui-monospace, monospace",
+            "text-anchor": "start",
+          },
+          `${socPct}%`
+        )
+      );
+    }
+
+    svg.appendChild(
+      svgEl("line", {
+        x1: pad.left,
+        y1: zeroY.toFixed(1),
+        x2: w - pad.right,
+        y2: zeroY.toFixed(1),
+        stroke: "var(--border-strong)",
+        "stroke-width": "1.2",
+      })
+    );
+
+    const barW = Math.max(2.5, xSlot * 0.62);
+    const evBarW = Math.max(2, barW * 0.45);
+    const socCoords = [];
+    for (let i = 0; i < steps.length; i += 1) {
+      const s = steps[i];
+      const cx = xCenter(i);
+      const dis = Number(s.battery_discharge_kw || 0);
+      const chg = Number(s.battery_charge_kw || 0);
+      const ev = Number(s.ev_charge_kw || 0);
+      const soc = Number(s.soc || 0);
+      const tipBase = `${formatTzShort(s.time)} | SoC ${(soc * 100).toFixed(1)}%`;
+
+      if (dis > 0.001) {
+        const yTop = yPower(dis);
+        const rect = svgEl("rect", {
+          x: (cx - barW / 2).toFixed(1),
+          y: yTop.toFixed(1),
+          width: barW.toFixed(1),
+          height: Math.max(1, zeroY - yTop).toFixed(1),
+          rx: 2,
+          fill: "var(--green)",
+          "fill-opacity": "0.8",
+        });
+        rect.appendChild(svgEl("title", {}, `${tipBase} | Discharge ${dis.toFixed(2)} kW`));
+        svg.appendChild(rect);
+      }
+      if (chg > 0.001) {
+        const yBot = yPower(-chg);
+        const rect = svgEl("rect", {
+          x: (cx - barW / 2).toFixed(1),
+          y: zeroY.toFixed(1),
+          width: barW.toFixed(1),
+          height: Math.max(1, yBot - zeroY).toFixed(1),
+          rx: 2,
+          fill: "var(--accent)",
+          "fill-opacity": "0.8",
+        });
+        rect.appendChild(svgEl("title", {}, `${tipBase} | Charge ${chg.toFixed(2)} kW`));
+        svg.appendChild(rect);
+      }
+      if (ev > 0.001) {
+        const yTop = yPower(ev);
+        const rect = svgEl("rect", {
+          x: (cx - evBarW / 2).toFixed(1),
+          y: yTop.toFixed(1),
+          width: evBarW.toFixed(1),
+          height: Math.max(1, zeroY - yTop).toFixed(1),
+          rx: 2,
+          fill: "var(--amber)",
+          "fill-opacity": "0.75",
+        });
+        rect.appendChild(svgEl("title", {}, `${tipBase} | EV ${ev.toFixed(2)} kW`));
+        svg.appendChild(rect);
+      }
+
+      socCoords.push(`${cx.toFixed(1)},${ySoc(soc).toFixed(1)}`);
+    }
+
+    svg.appendChild(
+      svgEl("polyline", {
+        points: socCoords.join(" "),
+        fill: "none",
+        stroke: "var(--violet)",
+        "stroke-width": "2.4",
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round",
+      })
+    );
+
+    const tickCount = Math.min(8, steps.length);
+    for (let t = 0; t < tickCount; t += 1) {
+      const idx = Math.round((t / Math.max(1, tickCount - 1)) * (steps.length - 1));
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: xCenter(idx).toFixed(1),
+            y: h - 10,
+            fill: "var(--text-muted)",
+            "font-size": "10.5",
+            "font-family": "ui-monospace, monospace",
+            "text-anchor": t === 0 ? "start" : t === tickCount - 1 ? "end" : "middle",
+          },
+          formatTzShort(steps[idx].time)
+        )
+      );
+    }
+  }
+
+  function renderMpcResult(result) {
+    state.mpcResult = result;
+    const sched = result?.schedule;
+    if (!sched) {
+      if (els.publishMpcBtn) els.publishMpcBtn.disabled = true;
+      renderMpcChart(null);
+      return;
+    }
+
+    const cur = sched.currency || state.forecast?.tariff?.currency || "USD";
+    els.mpcKpiOptCost.textContent = formatMoney(sched.optimized_cost, cur, 2);
+    els.mpcKpiBaseCost.textContent = formatMoney(sched.baseline_cost, cur, 2);
+    const sav = Number(sched.savings || 0);
+    els.mpcKpiSavings.textContent = `${sav >= 0 ? "" : "-"}${formatMoney(Math.abs(sav), cur, 2)}`;
+    els.mpcKpiSavings.className = sav >= 0 ? "kpi-neg" : "kpi-pos";
+    els.mpcKpiFinalSoc.textContent = `${(Number(sched.final_soc || 0) * 100).toFixed(1)}%`;
+    els.mpcKpiMaxReserve.textContent = `${Number(sched.max_reserve_kwh || 0).toFixed(2)} kWh`;
+    els.mpcChartSubtitle.textContent = `${sched.status} · ${sched.solver} · ${sched.horizon_steps} steps (${sched.step_minutes}m) · ${Number(sched.solve_seconds || 0).toFixed(3)}s · ${sched.uncertainty_mode}`;
+
+    renderMpcChart(sched);
+
+    const haPayload = result.ha_sensor_payload || {};
+    const haEntity = haPayload.entity_id || "sensor.chronoscast_mpc_schedule";
+    els.mpcHaMeta.textContent = `POST /api/states/${haEntity}`;
+    els.mpcHaJson.textContent = JSON.stringify(haPayload, null, 2);
+    els.mpcMqttJson.textContent = JSON.stringify(result.mqtt_payload || {}, null, 2);
+    els.mpcEmhassJson.textContent = JSON.stringify(result.emhass_schedule || {}, null, 2);
+    if (els.publishMpcBtn) {
+      els.publishMpcBtn.disabled = false;
+    }
+  }
+
+  function buildMpcConfigFromForm() {
+    const cfg = {
+      battery_capacity_kwh: Math.max(0, Number(els.mpcBatteryCapacity.value) || 0),
+      soc_init: Math.max(0, Math.min(1, (Number(els.mpcSocInit.value) || 0) / 100)),
+      soc_min: Math.max(0, Math.min(1, (Number(els.mpcSocMin.value) || 0) / 100)),
+      soc_max: Math.max(0, Math.min(1, (Number(els.mpcSocMax.value) || 0) / 100)),
+      max_charge_kw: Math.max(0, Number(els.mpcMaxCharge.value) || 0),
+      max_discharge_kw: Math.max(0, Number(els.mpcMaxDischarge.value) || 0),
+      uncertainty_mode: els.mpcUncertaintyMode.value || "chance_constrained",
+      chance_alpha: Math.max(0, Math.min(1, Number(els.mpcChanceAlpha.value) || 0)),
+    };
+
+    if (els.mpcEvEnabled.checked) {
+      const depRaw = els.mpcEvDeparture.value.trim();
+      cfg.ev = {
+        enabled: true,
+        battery_capacity_kwh: Math.max(1, Number(els.mpcEvCapacity.value) || 60),
+        initial_soc: Math.max(0, Math.min(1, (Number(els.mpcEvInitSoc.value) || 0) / 100)),
+        target_soc: Math.max(0, Math.min(1, (Number(els.mpcEvTargetSoc.value) || 0) / 100)),
+        max_charge_kw: Math.max(0.5, Number(els.mpcEvMaxKw.value) || 7.4),
+        departure_step: depRaw ? Math.max(1, Math.round(Number(depRaw))) : null,
+      };
+    }
+
+    if (els.mpcDefEnabled.checked) {
+      const endRaw = els.mpcDefEnd.value.trim();
+      cfg.deferrable_loads = [
+        {
+          name: els.mpcDefName.value.trim() || "heat_pump",
+          power_kw: Math.max(0.1, Number(els.mpcDefPower.value) || 2.5),
+          duration_steps: Math.max(1, Math.round(Number(els.mpcDefDuration.value) || 3)),
+          window_start_step: Math.max(0, Math.round(Number(els.mpcDefStart.value) || 0)),
+          window_end_step: endRaw ? Math.max(1, Math.round(Number(endRaw))) : null,
+          is_binary: Boolean(els.mpcDefBinary.checked),
+        },
+      ];
+    }
+
+    return cfg;
+  }
+
+  async function runMpcOptimizer() {
+    if (!state.forecast || !Array.isArray(state.forecast.steered) || state.forecast.steered.length === 0) {
+      showBanner("Run or load a forecast before optimizing.", true);
+      return;
+    }
+    const origText = els.runMpcBtn.textContent;
+    els.runMpcBtn.disabled = true;
+    els.runMpcBtn.textContent = "Optimizing...";
+    try {
+      const payload = {
+        load_forecast: state.forecast.steered,
+        pv_forecast: state.forecast.pv_forecast || [],
+        tariff_slots: state.forecast.tariff?.slots || [],
+        step_minutes: state.forecast.step_minutes || 60,
+        currency: state.forecast.tariff?.currency || null,
+        mpc_config: buildMpcConfigFromForm(),
+      };
+      const result = await fetchJson("api/optimize/mpc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      renderMpcResult(result);
+      const cur = result.schedule?.currency || state.forecast?.tariff?.currency || "USD";
+      showBanner(`MPC solved in ${Number(result.schedule?.solve_seconds || 0).toFixed(2)}s (savings ${formatMoney(result.schedule?.savings || 0, cur, 2)}).`);
+    } catch (err) {
+      if (String(err.message || "").includes("chronoscast[mpc]")) {
+        els.mpcUnavailableBanner.hidden = false;
+      }
+      showBanner(`MPC optimizer error: ${err.message}`, true);
+    } finally {
+      const mpcUnavailable = Boolean(state.health && state.health.mpc_available === false);
+      els.runMpcBtn.disabled = mpcUnavailable;
+      els.runMpcBtn.textContent = origText;
+    }
+  }
+
+  async function publishMpcSensor() {
+    if (!state.mpcResult?.schedule) return;
+    try {
+      const entityId = state.mpcResult.ha_sensor_payload?.entity_id || "sensor.chronoscast_mpc_schedule";
+      const resp = await fetchJson("api/publish/mpc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schedule: state.mpcResult.schedule,
+          entity_id: entityId,
+        }),
+      });
+      showBanner(`Published ${resp.entity_id} (state ${resp.state} kW) to Home Assistant.`);
+    } catch (err) {
+      showBanner(`MPC publish error: ${err.message}`, true);
     }
   }
 
@@ -2247,6 +2618,23 @@
       });
     }
 
+    if (els.runMpcBtn) {
+      els.runMpcBtn.addEventListener("click", runMpcOptimizer);
+    }
+    if (els.publishMpcBtn) {
+      els.publishMpcBtn.addEventListener("click", publishMpcSensor);
+    }
+    if (els.mpcEvEnabled && els.mpcEvFields) {
+      els.mpcEvEnabled.addEventListener("change", () => {
+        els.mpcEvFields.hidden = !els.mpcEvEnabled.checked;
+      });
+    }
+    if (els.mpcDefEnabled && els.mpcDefFields) {
+      els.mpcDefEnabled.addEventListener("change", () => {
+        els.mpcDefFields.hidden = !els.mpcDefEnabled.checked;
+      });
+    }
+
     els.publishHafoBtn.addEventListener("click", async () => {
       if (!state.forecast) return;
       try {
@@ -2254,6 +2642,8 @@
           entity_id: state.forecast.hafo_payload.entity_id,
           source_entity: state.forecast.entity_id,
           forecast: state.forecast.steered,
+          tariff_summary: state.forecast.tariff || null,
+          mpc_schedule: state.mpcResult?.schedule || state.forecast.mpc_schedule || null,
         };
         const resp = await fetchJson("api/publish/hafo", {
           method: "POST",
@@ -2279,6 +2669,8 @@
             prediction_horizon: em.prediction_horizon,
             soc_init: em.soc_init,
             soc_final: em.soc_final,
+            load_cost_forecast: em.load_cost_forecast || [],
+            prod_price_forecast: em.prod_price_forecast || [],
           }),
         });
         showBanner(`Published ${resp.prediction_horizon}-step MPC plan to EMHASS.`);
@@ -2296,6 +2688,7 @@
     bindEvents();
     syncLegendVisibility();
     updateOptionsSummary();
+    renderMpcChart(null);
 
     const [healthRes, demoRes, calRes, scenRes, settingsRes] = await Promise.allSettled([
       fetchJson("api/health"),

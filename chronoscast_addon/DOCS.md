@@ -29,3 +29,6 @@ ChronosCast provides local probabilistic household electrical load, solar PV, an
 | `pv_dampening` | `1.0` | Solar PV scaling factor (`0.1` to `1.5`) |
 | `conformal_calibrate` | `false` | Expand `p10`/`p90` intervals using empirical calibration margins |
 | `auto_publish` | `false` | Enable periodic HAFO/EMHASS publishing and realized run scoring |
+| `inference_backend` | `torch` | Inference backend (`torch` or `onnx_int8`) |
+| `onnx_model_path` | `""` | Optional path to a quantized ONNX model when using `onnx_int8` |
+| `onnx_quantization` | `int8` | Quantization format (`int8`, `uint8`, `fp16`, or `fp32`) |
