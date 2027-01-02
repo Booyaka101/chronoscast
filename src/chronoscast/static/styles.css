@@ -2553,14 +2553,23 @@ dialog::backdrop {
 
   .agg-card:nth-child(3),
   .chart-stat:nth-child(3),
-  .cal-stat:nth-child(3) {
+  .cal-metrics > .cal-stat:nth-child(3) {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
 
   .agg-card:nth-child(4),
   .chart-stat:nth-child(4),
-  .cal-stat:nth-child(4) {
+  .cal-metrics > .cal-stat:nth-child(4) {
+    border-top: 1px solid var(--border);
+  }
+
+  .mpc-metrics > .cal-stat:nth-child(4) {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .mpc-metrics > .cal-stat:nth-child(5) {
     border-top: 1px solid var(--border);
   }
 }
@@ -2645,6 +2654,10 @@ dialog::backdrop {
 }
 
 /* Embed Mode (?embed=1) */
+html[data-embed="1"] .app-shell {
+  grid-template-columns: 1fr;
+}
+
 html[data-embed="1"] [data-hide-embed] {
   display: none !important;
 }
