@@ -1,3 +1,3 @@
 """ChronosCast: Local RTX 4090 text-steered household load, solar, and tariff forecaster."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"

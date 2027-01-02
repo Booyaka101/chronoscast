@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Upgraded the web dashboard to Booyaka Design System v3 (Shell C sidebar navigation, Pure Paper Light / Crisp Obsidian Dark themes, Signal Terracotta accent, and `booyaka:theme` persistence).
+- Added live sidebar run metadata and section badges, Accuracy coverage ring gauge, keyboard shortcuts popover (`?`), and `Ctrl+Enter` / `/` / `?` / `Esc` shortcuts.
+- Fixed `?embed=1` layout width by collapsing the `.app-shell` grid to a single column and scoped the `1100px` KPI strip borders for `.cal-metrics` and `.mpc-metrics`.
+
 ## 1.2.0
 
 - Added `inference_backend`, `onnx_model_path`, and `onnx_quantization` options to `config.yaml` and `run.sh`.

@@ -5,6 +5,20 @@ All notable changes to ChronosCast are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2027-01-02
+
+### Changed
+- Upgraded the web dashboard (`static/index.html`, `styles.css`, `app.js`) to Booyaka Design System v3 with Shell C 228px sidebar navigation, 56px page head, Pure Paper Light / Crisp Obsidian Dark themes, Signal Terracotta accent, and v3 semantic chart tokens (`--steel`, `--forest`, `--ochre`, `--crimson`).
+- Switched theme persistence to `booyaka:theme` with pre-paint initialization, cross-tab `storage` sync, and same-origin `postMessage` sync.
+
+### Added
+- Live sidebar run metadata (`entity`, `model`, `tz`) and dynamic section badges (horizon, `MILP`/`Solved`, calibration skill, row count).
+- Accuracy coverage ring gauge (`#cal-cov-ring`), keyboard shortcuts popover (`?`), and keyboard bindings (`Ctrl+Enter`, `/`, `?`, `Esc`).
+
+### Fixed
+- Collapse `.app-shell` to `grid-template-columns: 1fr` in `?embed=1` mode so hiding the sidebar gives the dashboard full viewport width.
+- Scope `1100px` breakpoint border overrides to `.cal-metrics > .cal-stat` and `.mpc-metrics > .cal-stat` so the 5-card Optimizer KPI strip wraps cleanly to 3+2.
+
 ## [1.2.0] - 2027-01-01
 
 ### Added
