@@ -7,12 +7,12 @@
 <p align="center">
   <a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="Quick Start" src=".github/assets/btn-1-light.svg" height="34" /></picture></a>&nbsp;&nbsp;
   <a href="#architecture"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="Architecture" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>&nbsp;&nbsp;
-  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.2.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="Release v1.2.0" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
+  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.3.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="Release v1.3.0" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
 </p>
 
 <p align="center">
   <a href=".github/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/chronoscast/ci.yml?branch=main&style=flat-square&label=CI&labelColor=181816&color=1f6f4a" /></a>
-  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.2.0"><img alt="Release v1.2.0" src="https://img.shields.io/badge/release-v1.2.0-c24d2c?style=flat-square&labelColor=181816" /></a>
+  <a href="https://github.com/Booyaka101/chronoscast/releases/tag/v1.3.0"><img alt="Release v1.3.0" src="https://img.shields.io/badge/release-v1.3.0-c24d2c?style=flat-square&labelColor=181816" /></a>
   <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-5c5a54?style=flat-square&labelColor=181816" /></a>
   <a href="hacs.json"><img alt="Home Assistant 2024.11+" src="https://img.shields.io/badge/home%20assistant-2024.11%2B-1f6f4a?style=flat-square&labelColor=181816" /></a>
   <a href="LICENSE"><img alt="Apache-2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-5c5a54?style=flat-square&labelColor=181816" /></a>
@@ -125,7 +125,12 @@ Existing Home Assistant energy forecasting tools leave gaps when household sched
 
 </details>
 
-<details><summary><strong>Release Highlights (v1.2.0, v1.1.0 &amp; v1.0.0)</strong></summary>
+<details><summary><strong>Release Highlights (v1.3.0, v1.2.0, v1.1.0 &amp; v1.0.0)</strong></summary>
+
+### What's New in v1.3.0
+
+- **Booyaka Design System v3 Dashboard**: Rebuilt the web dashboard onto Shell C (228px sidebar navigation + 56px page head) with Pure Paper Light / Crisp Obsidian Dark themes, Signal Terracotta accent, v3 semantic chart tokens, and `booyaka:theme` persistence with pre-paint init and `storage`/`postMessage` sync.
+- **Navigation Metadata, Gauge & Shortcuts**: Added live sidebar run metadata and section badges, Accuracy coverage ring gauge, keyboard shortcuts popover (`?`), and `Ctrl+Enter` / `/` / `?` / `Esc` shortcuts, plus embed-mode grid collapse and responsive `1100px` KPI border fixes.
 
 ### What's New in v1.2.0
 
@@ -223,7 +228,7 @@ Configure via environment variables, `chronoscast.json`, or the dashboard Settin
 
 ### API Endpoints
 
-- `GET /api/health`: Runtime health, version (`1.2.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, `inference_backend`, `mpc_available`, `onnx_available`, CUDA/VRAM status, available models, and tariff profile.
+- `GET /api/health`: Runtime health, version (`1.3.0`), model, device, `hardware_mode`, `timezone`, `ha_tariff_entity`, `inference_backend`, `mpc_available`, `onnx_available`, CUDA/VRAM status, available models, and tariff profile.
 - `GET /api/demo` / `POST /api/forecast`: Full quantile forecast (`p10`, `p25`, `p50`, `p75`, `p90`), PV forecast (`pv_source`), `data_quality` report, active Chronos-3 statements, tariff schedule/summary (`source`, `timezone`, `solar_surplus_window`), HAFO payload, EMHASS MPC payload, and optional built-in chance-constrained MILP schedule when `mpc_config` is provided.
 - `POST /api/optimize/mpc`: Built-in HiGHS/SciPy chance-constrained MILP battery, EV deadline, and heat-pump/deferrable load MPC optimizer over calibrated `p10`/`p50`/`p90` quantiles (install optional solver extra via `pip install "chronoscast[mpc]"`). Returns the optimized schedule plus Home Assistant sensor, MQTT + Discovery, and EMHASS-compatible schedule exports.
 - `GET /api/calibration`: Calibration summary vs. `historical_shift`, scored runs, and 24-hour hourly MAE profile.

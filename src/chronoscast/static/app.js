@@ -32,6 +32,19 @@
 
   const els = {
     metaColorScheme: document.querySelector('meta[name="color-scheme"]'),
+    mainHeading: document.getElementById("main-heading"),
+    pageSubtitle: document.getElementById("page-subtitle"),
+    navBadgeHorizon: document.getElementById("nav-badge-horizon"),
+    navBadgeMpc: document.getElementById("nav-badge-mpc"),
+    navBadgeCal: document.getElementById("nav-badge-cal"),
+    navBadgeRows: document.getElementById("nav-badge-rows"),
+    sideMetaEntity: document.getElementById("side-meta-entity"),
+    sideMetaModel: document.getElementById("side-meta-model"),
+    sideMetaTz: document.getElementById("side-meta-tz"),
+    shortcutsBtn: document.getElementById("shortcuts-btn"),
+    shortcutsPopover: document.getElementById("shortcuts-popover"),
+    shortcutsCloseBtn: document.getElementById("shortcuts-close-btn"),
+    calCovRing: document.getElementById("cal-cov-ring"),
     themeToggleBtn: document.getElementById("theme-toggle-btn"),
     statusPillBtn: document.getElementById("status-pill-btn"),
     statusPillText: document.getElementById("status-pill-text"),
@@ -351,7 +364,8 @@
     }
   }
 
-  /* Theme management (Modern Web Guidance dark-mode-toggle) */
+  /* Theme management (Booyaka Design System v3 - booyaka:theme) */
+  const THEME_KEY = "booyaka:theme";
   const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
   function getSystemScheme() {
@@ -360,7 +374,7 @@
 
   function getStoredScheme() {
     try {
-      const val = localStorage.getItem("color-scheme");
+      const val = localStorage.getItem(THEME_KEY);
       return val === "light" || val === "dark" ? val : null;
     } catch {
       return null;
@@ -374,13 +388,15 @@
     }
     try {
       if (nextStored) {
-        localStorage.setItem("color-scheme", nextStored);
+        localStorage.setItem(THEME_KEY, nextStored);
       } else {
-        localStorage.removeItem("color-scheme");
+        localStorage.removeItem(THEME_KEY);
       }
     } catch {
       /* ignore storage errors */
     }
+    const effective = nextStored || getSystemScheme();
+    document.documentElement.dataset.theme = effective;
     if (els.metaColorScheme) {
       els.metaColorScheme.content = nextStored || "light dark";
     }
@@ -392,18 +408,27 @@
 
   function updateThemeButtonState() {
     const effective = getStoredScheme() || getSystemScheme();
+    document.documentElement.dataset.theme = effective;
     const target = effective === "dark" ? "light" : "dark";
     els.themeToggleBtn.setAttribute("aria-label", `Switch to ${target} theme`);
   }
 
   function toggleThemeTwoState() {
-    const current = getStoredScheme() || getSystemScheme();
+    const current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     const target = current === "dark" ? "light" : "dark";
-    if (target === getSystemScheme()) {
-      applyThemePreference("system");
-    } else {
-      applyThemePreference(target);
-    }
+    applyThemePreference(target);
+  }
+
+  function setShortcutsOpen(open) {
+    if (!els.shortcutsPopover || !els.shortcutsBtn) return;
+    els.shortcutsPopover.classList.toggle("hidden", !open);
+    els.shortcutsBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  function isEditableTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
   }
 
   /* HTTP helper (HAOS Ingress relative-URL safe) */
@@ -449,7 +474,7 @@
     els.statusPillText.textContent = `${devLabel} · ${modelShort} · ${latLabel}`;
 
     els.popHealth.textContent = "Ready";
-    els.popVersion.textContent = `v${health.version || "1.2.0"}`;
+    els.popVersion.textContent = `v${health.version || "1.3.0"}`;
     els.popModel.textContent = fc?.model_id || health.model_id || "--";
     els.popDevice.textContent = health.cuda_available ? `${devLabel} (RTX)` : devLabel;
     const vram = fc?.vram_mb ?? health.vram_mb;
@@ -477,6 +502,14 @@
     if (els.mpcSolverBadge) {
       els.mpcSolverBadge.textContent = mpcUnavailable ? "Solver Missing" : "HiGHS MILP";
       els.mpcSolverBadge.classList.toggle("is-live", !mpcUnavailable);
+    }
+    if (els.navBadgeMpc) {
+      els.navBadgeMpc.textContent = mpcUnavailable ? "N/A" : "MILP";
+      els.navBadgeMpc.classList.toggle("is-warn", mpcUnavailable);
+      els.navBadgeMpc.classList.toggle("is-ok", !mpcUnavailable && Boolean(state.mpcResult?.schedule));
+    }
+    if (els.sideMetaModel) {
+      els.sideMetaModel.textContent = String(state.forecast?.model_id || health?.model_id || "chronos-3-base").replace("amazon/", "");
     }
   }
 
@@ -754,7 +787,7 @@
           {
             x: pad.left - 8,
             y: (y + 4).toFixed(1),
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "11",
             "font-family": "ui-monospace, monospace",
             "text-anchor": "end",
@@ -789,7 +822,7 @@
             {
               x: (x + Math.max(4, barSlot - 8) / 2).toFixed(1),
               y: h - 7,
-              fill: "var(--text-muted)",
+              fill: "var(--ink-3)",
               "font-size": "11",
               "font-family": "ui-monospace, monospace",
               "text-anchor": "middle",
@@ -808,10 +841,23 @@
       els.calMae.textContent = `${summary.mae.toFixed(3)} kW`;
       els.calRmse.textContent = `${summary.rmse.toFixed(3)} kW`;
       els.calCoverage.textContent = `${(summary.p10_p90_coverage * 100).toFixed(1)}%`;
+      if (els.calCovRing) {
+        const pct = Math.max(0, Math.min(1, Number(summary.p10_p90_coverage || 0)));
+        const circ = 2 * Math.PI * 15;
+        els.calCovRing.setAttribute("stroke-dasharray", circ.toFixed(2));
+        els.calCovRing.setAttribute("stroke-dashoffset", (circ * (1 - pct)).toFixed(2));
+        els.calCovRing.classList.toggle("is-ok", pct >= 0.72 && pct <= 0.92);
+        els.calCovRing.classList.toggle("is-warn", pct < 0.72 || pct > 0.92);
+      }
       const skillPct = summary.skill_score * 100;
       const skillPrefix = skillPct >= 0 ? "+" : "";
       els.calSkill.textContent = `${skillPrefix}${skillPct.toFixed(1)}%`;
       els.calSkill.className = skillPct >= 0 ? "kpi-neg" : "kpi-pos";
+      if (els.navBadgeCal) {
+        els.navBadgeCal.textContent = `${skillPrefix}${skillPct.toFixed(0)}%`;
+        els.navBadgeCal.classList.toggle("is-ok", skillPct >= 0);
+        els.navBadgeCal.classList.toggle("is-warn", skillPct < 0);
+      }
     }
 
     if (calData.hourly_profile) {
@@ -958,6 +1004,9 @@
 
     for (const r of rows) {
       const tr = document.createElement("tr");
+      if (r.tier) {
+        tr.dataset.tier = r.tier.toLowerCase();
+      }
 
       const th = document.createElement("th");
       th.scope = "row";
@@ -1139,7 +1188,7 @@
           {
             x: pad.left - 8,
             y: y + 4,
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "11",
             "font-family": "ui-monospace, monospace",
             "text-anchor": "end",
@@ -1161,7 +1210,7 @@
             {
               x: width - pad.right + 8,
               y: y + 4,
-              fill: "var(--violet)",
+              fill: "var(--steel)",
               "font-size": "10.5",
               "font-family": "ui-monospace, monospace",
               "text-anchor": "start",
@@ -1188,8 +1237,8 @@
               y: pad.top,
               width: bandW.toFixed(1),
               height: plotH,
-              fill: "var(--violet)",
-              "fill-opacity": "0.05",
+              fill: "var(--steel)",
+              "fill-opacity": "0.06",
             })
           );
           const pillY = pad.top - 22 + (sIdx % 2) * 0;
@@ -1200,10 +1249,10 @@
               width: bandW.toFixed(1),
               height: 16,
               rx: 4,
-              fill: "var(--violet)",
-              "fill-opacity": "0.18",
-              stroke: "var(--violet)",
-              "stroke-opacity": "0.45",
+              fill: "var(--steel)",
+              "fill-opacity": "0.14",
+              stroke: "var(--steel)",
+              "stroke-opacity": "0.42",
             })
           );
           const labelText = (stmt.label || stmt.type).slice(0, 22);
@@ -1217,7 +1266,7 @@
               {
                 x: labelX.toFixed(1),
                 y: pillY + 11.5,
-                fill: "var(--violet)",
+                fill: "var(--steel)",
                 "font-size": "10",
                 "font-weight": "700",
                 "font-family": "ui-sans-serif, system-ui, sans-serif",
@@ -1233,10 +1282,10 @@
     /* 3. Slim 8px Tariff Tier Strip along the bottom X-axis */
     if (slots.length > 0 && steered.length > 0) {
       const tierStyle = {
-        plunge: { color: "var(--green)", opacity: "0.92" },
-        cheap: { color: "var(--green)", opacity: "0.52" },
-        standard: { color: "var(--accent)", opacity: "0.22" },
-        peak: { color: "var(--red)", opacity: "0.78" },
+        plunge: { color: "var(--forest)", opacity: "0.92" },
+        cheap: { color: "var(--forest)", opacity: "0.52" },
+        standard: { color: "var(--steel)", opacity: "0.24" },
+        peak: { color: "var(--crimson)", opacity: "0.78" },
       };
       const stripY = pad.top + plotH + 5;
       const stripH = 7;
@@ -1271,7 +1320,7 @@
           {
             x,
             y: height - 8,
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "11",
             "font-family": "ui-monospace, monospace",
             "text-anchor": t === 0 ? "start" : t === tickCount - 1 ? "end" : "middle",
@@ -1300,7 +1349,7 @@
           {
             x: nowX + 6,
             y: pad.top + 12,
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "10.5",
             "font-weight": "600",
           },
@@ -1392,10 +1441,10 @@
       drawForecastPolyline((pt) => pt.base, "var(--chart-baseline)", 1.9, "6 4");
     }
     if (state.showPv && steered.length > 0) {
-      drawForecastPolyline((pt) => pt.pv, "var(--amber)", 1.8, "3 3");
+      drawForecastPolyline((pt) => pt.pv, "var(--ochre)", 1.8, "3 3");
     }
     if (state.showNet && steered.length > 0) {
-      drawForecastPolyline((pt) => pt.net, "var(--green)", 1.8);
+      drawForecastPolyline((pt) => pt.net, "var(--forest)", 1.8);
     }
     if (steered.length > 0) {
       drawForecastPolyline((pt) => pt.p50, "var(--accent)", 2.75);
@@ -1424,7 +1473,7 @@
           svgEl("path", {
             d: stepParts.join(" "),
             fill: "none",
-            stroke: "var(--violet)",
+            stroke: "var(--steel)",
             "stroke-width": "1.75",
             "stroke-opacity": "0.9",
           })
@@ -1441,8 +1490,8 @@
         y1: pad.top,
         x2: 0,
         y2: pad.top + plotH,
-        stroke: "var(--text)",
-        "stroke-opacity": "0.5",
+        stroke: "var(--ink)",
+        "stroke-opacity": "0.45",
         "stroke-width": "1",
         "stroke-dasharray": "3 3",
       })
@@ -1578,6 +1627,21 @@
       : "";
     const conformalNote = data.conformal_applied ? " · Conformal ON" : "";
     els.chartSubtitle.textContent = `${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m · ${tzShort}${pvNote}${conformalNote}`;
+    if (els.navBadgeHorizon) {
+      els.navBadgeHorizon.textContent = data.horizon_hours >= 168 ? "7d" : `${data.horizon_hours}h`;
+    }
+    if (els.navBadgeRows) {
+      els.navBadgeRows.textContent = String((data.steered || []).length);
+    }
+    if (els.sideMetaEntity) {
+      els.sideMetaEntity.textContent = data.entity_id || "sensor.home_power";
+    }
+    if (els.sideMetaModel) {
+      els.sideMetaModel.textContent = String(data.model_id || state.health?.model_id || "chronos-3-base").replace("amazon/", "");
+    }
+    if (els.sideMetaTz) {
+      els.sideMetaTz.textContent = tzShort;
+    }
     if (els.mpcContextMeta) {
       els.mpcContextMeta.textContent = `Active forecast: ${data.entity_id} · ${data.horizon_hours}h · ${data.step_minutes}m step · ${(data.steered || []).length} points`;
     }
@@ -1936,7 +2000,7 @@
           {
             x: 580,
             y: 145,
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "13",
             "text-anchor": "middle",
           },
@@ -1986,7 +2050,7 @@
           {
             x: pad.left - 8,
             y: (y + 4).toFixed(1),
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "10.5",
             "font-family": "ui-monospace, monospace",
             "text-anchor": "end",
@@ -2003,7 +2067,7 @@
           {
             x: w - pad.right + 8,
             y: (ys + 4).toFixed(1),
-            fill: "var(--violet)",
+            fill: "var(--steel)",
             "font-size": "10.5",
             "font-family": "ui-monospace, monospace",
             "text-anchor": "start",
@@ -2046,8 +2110,8 @@
           width: barW.toFixed(1),
           height: Math.max(1, zeroY - yTop).toFixed(1),
           rx: 2,
-          fill: "var(--green)",
-          "fill-opacity": "0.8",
+          fill: "var(--forest)",
+          "fill-opacity": "0.82",
         });
         rect.appendChild(svgEl("title", {}, `${tipBase} | Discharge ${dis.toFixed(2)} kW`));
         svg.appendChild(rect);
@@ -2074,8 +2138,8 @@
           width: evBarW.toFixed(1),
           height: Math.max(1, zeroY - yTop).toFixed(1),
           rx: 2,
-          fill: "var(--amber)",
-          "fill-opacity": "0.82",
+          fill: "var(--ochre)",
+          "fill-opacity": "0.84",
         });
         rect.appendChild(svgEl("title", {}, `${tipBase} | EV ${ev.toFixed(2)} kW`));
         svg.appendChild(rect);
@@ -2088,7 +2152,7 @@
       svgEl("polyline", {
         points: socCoords.join(" "),
         fill: "none",
-        stroke: "var(--violet)",
+        stroke: "var(--steel)",
         "stroke-width": "2.4",
         "stroke-linejoin": "round",
         "stroke-linecap": "round",
@@ -2104,7 +2168,7 @@
           {
             x: xCenter(idx).toFixed(1),
             y: h - 10,
-            fill: "var(--text-muted)",
+            fill: "var(--ink-3)",
             "font-size": "10.5",
             "font-family": "ui-monospace, monospace",
             "text-anchor": t === 0 ? "start" : t === tickCount - 1 ? "end" : "middle",
@@ -2144,6 +2208,11 @@
     els.mpcEmhassJson.textContent = JSON.stringify(result.emhass_schedule || {}, null, 2);
     if (els.publishMpcBtn) {
       els.publishMpcBtn.disabled = false;
+    }
+    if (els.navBadgeMpc) {
+      els.navBadgeMpc.textContent = "Solved";
+      els.navBadgeMpc.classList.add("is-ok");
+      els.navBadgeMpc.classList.remove("is-warn");
     }
   }
 
@@ -2396,6 +2465,7 @@
 
   function setupTabsForList(tablist) {
     const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const isPrimary = tablist.dataset.tabgroup === "primary";
     function selectTab(nextTab) {
       for (const tab of tabs) {
         const selected = tab === nextTab;
@@ -2404,6 +2474,14 @@
         const panel = document.getElementById(tab.dataset.panel);
         if (panel) {
           panel.hidden = !selected;
+        }
+      }
+      if (isPrimary) {
+        if (els.mainHeading && nextTab.dataset.title) {
+          els.mainHeading.textContent = nextTab.dataset.title;
+        }
+        if (els.pageSubtitle && nextTab.dataset.sub) {
+          els.pageSubtitle.textContent = nextTab.dataset.sub;
         }
       }
       if (nextTab.id === "tab-ha-yaml" && !state.haYamlLoaded) {
@@ -2416,8 +2494,8 @@
       tab.addEventListener("keydown", (event) => {
         const idx = tabs.indexOf(tab);
         let nextIdx = -1;
-        if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
-        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % tabs.length;
+        else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + tabs.length) % tabs.length;
         else if (event.key === "Home") nextIdx = 0;
         else if (event.key === "End") nextIdx = tabs.length - 1;
         if (nextIdx >= 0) {
@@ -2504,11 +2582,88 @@
     els.themeToggleBtn.addEventListener("click", toggleThemeTwoState);
     darkMediaQuery.addEventListener("change", updateThemeButtonState);
     window.addEventListener("storage", (e) => {
-      if (e.key === "color-scheme") {
+      if (e.key === THEME_KEY) {
+        const stored = getStoredScheme();
+        document.documentElement.dataset.theme = stored || getSystemScheme();
         if (els.metaColorScheme) {
-          els.metaColorScheme.content = getStoredScheme() || "light dark";
+          els.metaColorScheme.content = stored || "light dark";
+        }
+        if (els.cfgTheme) {
+          els.cfgTheme.value = stored || "system";
         }
         updateThemeButtonState();
+      }
+    });
+    window.addEventListener("message", (ev) => {
+      if (ev.origin !== window.location.origin) return;
+      if (ev.data && ev.data.type === "booyaka:theme" && (ev.data.theme === "light" || ev.data.theme === "dark")) {
+        applyThemePreference(ev.data.theme);
+      }
+    });
+
+    if (els.shortcutsBtn && els.shortcutsPopover) {
+      els.shortcutsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setShortcutsOpen(els.shortcutsPopover.classList.contains("hidden"));
+      });
+      if (els.shortcutsCloseBtn) {
+        els.shortcutsCloseBtn.addEventListener("click", () => setShortcutsOpen(false));
+      }
+      document.addEventListener("click", (e) => {
+        if (
+          !els.shortcutsPopover.classList.contains("hidden") &&
+          !els.shortcutsPopover.contains(e.target) &&
+          e.target !== els.shortcutsBtn
+        ) {
+          setShortcutsOpen(false);
+        }
+      });
+    }
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (els.shortcutsPopover && !els.shortcutsPopover.classList.contains("hidden")) {
+          setShortcutsOpen(false);
+        }
+        hideTooltip();
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        if (els.settingsDialog?.open) return;
+        const forecastVisible = !document.getElementById("view-forecast")?.hidden;
+        const mpcVisible = !document.getElementById("view-mpc")?.hidden;
+        const accuracyVisible = !document.getElementById("view-accuracy")?.hidden;
+        if (forecastVisible && els.runBtn && !els.runBtn.disabled) {
+          event.preventDefault();
+          els.runBtn.click();
+        } else if (mpcVisible && els.runMpcBtn && !els.runMpcBtn.disabled) {
+          event.preventDefault();
+          els.runMpcBtn.click();
+        } else if (accuracyVisible && els.runBacktestBtn && !els.runBacktestBtn.disabled) {
+          event.preventDefault();
+          els.runBacktestBtn.click();
+        }
+        return;
+      }
+
+      if (isEditableTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      if (event.key === "/") {
+        const integrationsVisible = !document.getElementById("view-integrations")?.hidden;
+        const hourlyVisible = !document.getElementById("panel-hourly")?.hidden;
+        if (integrationsVisible && hourlyVisible && els.tableFilterInput) {
+          event.preventDefault();
+          els.tableFilterInput.focus();
+        } else if (els.scenarioInput && !document.getElementById("view-forecast")?.hidden) {
+          event.preventDefault();
+          els.scenarioInput.focus();
+        }
+      } else if (event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen(els.shortcutsPopover?.classList.contains("hidden"));
       }
     });
 

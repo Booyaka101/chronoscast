@@ -5,782 +5,911 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <script>
-    try {
-      const stored = localStorage.getItem("color-scheme");
-      if (stored === "light" || stored === "dark") {
-        document.querySelector('meta[name="color-scheme"]').content = stored;
-      }
-    } catch {}
+    (function () {
+      var root = document.documentElement;
+      var saved = null;
+      try {
+        var v = localStorage.getItem("booyaka:theme");
+        if (v === "light" || v === "dark") saved = v;
+      } catch (e) {}
+      var theme = saved || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      root.dataset.theme = theme;
+      var meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.content = saved || "light dark";
+      try {
+        if (new URLSearchParams(window.location.search).get("embed") === "1") {
+          root.dataset.embed = "1";
+        }
+      } catch (e) {}
+    })();
   </script>
-  <title>ChronosCast v1.2.0 | Local Text-Steered Energy Forecaster</title>
+  <title>ChronosCast v1.3.0 | Local Text-Steered Energy Forecaster</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main-heading">Skip to dashboard</a>
 
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="topbar-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 16l4-5 4 3 4-7 6 4" />
-            <path d="M3 20h18" opacity="0.45" />
-          </svg>
-        </div>
-        <h1 id="main-heading" tabindex="-1">ChronosCast</h1>
+  <div class="app-shell">
+    <!-- Single Left Navigation Sidebar (Shell C - Operational App) -->
+    <aside class="sidebar" aria-label="Primary navigation" data-hide-embed>
+      <div class="sidebar-brand">
+        <svg class="brand-mark" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="2" stroke="currentColor" stroke-width="1.25"/>
+          <rect x="3" y="3" width="5.5" height="5.5" rx="0.75" fill="var(--accent)"/>
+          <line x1="10.25" y1="3.5" x2="13" y2="3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+          <line x1="10.25" y1="6.5" x2="13" y2="6.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+          <line x1="3" y1="11.5" x2="13" y2="11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+        </svg>
+        <span class="brand-name">ChronosCast</span>
+        <span class="brand-ver">v1.3.0</span>
       </div>
 
-      <nav class="primary-nav" aria-label="Primary dashboard sections">
-        <div role="tablist" aria-label="Dashboard sections" class="primary-tablist" data-tabgroup="primary">
-          <button type="button" role="tab" id="nav-tab-forecast" aria-selected="true" tabindex="0" data-panel="view-forecast">
-            Forecast
+      <div class="sidebar-group">
+        <h2 class="sidebar-group-title">Workspace</h2>
+        <nav class="sidebar-nav" role="tablist" aria-label="Dashboard sections" aria-orientation="vertical" data-tabgroup="primary">
+          <button type="button" class="sidebar-item" role="tab" id="nav-tab-forecast" aria-selected="true" tabindex="0" data-panel="view-forecast" data-title="Forecast" data-sub="Load, solar PV, and tariff horizon">
+            <span class="nav-left">
+              <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1.5 11.5l3.2-4 2.8 2.5 3.5-5.5 3.5 3.5"/>
+                <path d="M1.5 13.5h13" opacity="0.4"/>
+              </svg>
+              <span>Forecast</span>
+            </span>
+            <span class="sidebar-count" id="nav-badge-horizon">48h</span>
           </button>
-          <button type="button" role="tab" id="nav-tab-accuracy" aria-selected="false" tabindex="-1" data-panel="view-accuracy">
-            Accuracy
+
+          <button type="button" class="sidebar-item" role="tab" id="nav-tab-mpc" aria-selected="false" tabindex="-1" data-panel="view-mpc" data-title="Optimizer" data-sub="HiGHS MILP battery, EV, and load dispatch">
+            <span class="nav-left">
+              <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 1.75L3.5 9h4.25L7 14.25 12.5 7H8.25L9 1.75z"/>
+              </svg>
+              <span>Optimizer</span>
+            </span>
+            <span class="sidebar-count" id="nav-badge-mpc">MILP</span>
           </button>
-          <button type="button" role="tab" id="nav-tab-integrations" aria-selected="false" tabindex="-1" data-panel="view-integrations">
-            Integrations
+
+          <button type="button" class="sidebar-item" role="tab" id="nav-tab-accuracy" aria-selected="false" tabindex="-1" data-panel="view-accuracy" data-title="Accuracy" data-sub="Rolling backtests and conformal coverage">
+            <span class="nav-left">
+              <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6"/>
+                <circle cx="8" cy="8" r="2.25"/>
+              </svg>
+              <span>Accuracy</span>
+            </span>
+            <span class="sidebar-count" id="nav-badge-cal">--</span>
           </button>
-          <button type="button" role="tab" id="nav-tab-mpc" aria-selected="false" tabindex="-1" data-panel="view-mpc">
-            Optimizer
+
+          <button type="button" class="sidebar-item" role="tab" id="nav-tab-integrations" aria-selected="false" tabindex="-1" data-panel="view-integrations" data-title="Integrations" data-sub="HAFO sensors, EMHASS payloads, and forecast table">
+            <span class="nav-left">
+              <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="5" height="5" rx="1"/>
+                <rect x="9" y="2.5" width="5" height="5" rx="1"/>
+                <rect x="2" y="9" width="5" height="4.5" rx="1"/>
+                <path d="M9 11.25h5M11.5 8.75v5"/>
+              </svg>
+              <span>Integrations</span>
+            </span>
+            <span class="sidebar-count" id="nav-badge-rows">48</span>
           </button>
-        </div>
-      </nav>
-
-      <div class="topbar-controls">
-        <button type="button" id="status-pill-btn" class="status-pill" popovertarget="status-popover" aria-label="System runtime status">
-          <span class="status-dot" aria-hidden="true">&#9679;</span>
-          <span id="status-pill-text">Connecting...</span>
-        </button>
-
-        <div id="status-popover" popover="auto" class="status-popover" aria-label="Runtime diagnostics">
-          <div class="popover-title">Runtime Diagnostics</div>
-          <dl class="popover-dl">
-            <div><dt>Status</dt><dd id="pop-health">Connecting...</dd></div>
-            <div><dt>Version</dt><dd id="pop-version">v1.2.0</dd></div>
-            <div><dt>Model</dt><dd id="pop-model">--</dd></div>
-            <div><dt>Compute</dt><dd id="pop-device">--</dd></div>
-            <div><dt>VRAM</dt><dd id="pop-vram">--</dd></div>
-            <div><dt>Latency</dt><dd id="pop-latency">--</dd></div>
-            <div><dt>Weather</dt><dd id="pop-weather">--</dd></div>
-          </dl>
-        </div>
-
-        <button type="button" id="theme-toggle-btn" class="icon-btn theme-toggle" aria-label="Toggle color theme">
-          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
-          </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-          </svg>
-          <span class="sr-only label-to-light">Switch to light mode</span>
-          <span class="sr-only label-to-dark">Switch to dark mode</span>
-        </button>
-
-        <button type="button" id="settings-open-btn" class="icon-btn" aria-label="Settings">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
-      </div>
-    </div>
-  </header>
-
-  <main id="main-content" class="dashboard">
-    <div id="action-banner" class="action-banner" role="status" aria-live="polite" hidden></div>
-
-    <!-- TAB 1: FORECAST -->
-    <section id="view-forecast" role="tabpanel" aria-labelledby="nav-tab-forecast" class="view-panel">
-      <div class="action-strip" aria-label="Now vs Next Tariff and Bill Summary">
-        <article class="metric-card">
-          <div class="metric-top">
-            <span class="metric-label">Current Rate</span>
-            <div class="metric-badges-inline">
-              <span class="source-badge" id="hero-source-badge" hidden>HA Sensor</span>
-              <span class="tier-pill tier-standard" id="hero-tier-pill">
-                <span id="hero-tier-text">Standard</span>
-              </span>
-            </div>
-          </div>
-          <div class="metric-val-row">
-            <strong class="metric-value" id="hero-current-rate">--</strong>
-            <span class="plunge-alert" id="hero-plunge-badge" hidden>PLUNGE</span>
-          </div>
-          <span class="metric-sub" id="hero-rate-sub">Profile: --</span>
-        </article>
-
-        <article class="metric-card">
-          <div class="metric-top">
-            <span class="metric-label">Best Charge Slot</span>
-            <span class="metric-badge" id="hero-cheap-countdown">--</span>
-          </div>
-          <strong class="metric-value" id="hero-cheap-span">--</strong>
-          <span class="metric-sub" id="hero-cheap-detail">Avg rate: --</span>
-        </article>
-
-        <article class="metric-card">
-          <div class="metric-top">
-            <span class="metric-label">Next Peak</span>
-            <span class="metric-badge" id="hero-peak-countdown">--</span>
-          </div>
-          <strong class="metric-value" id="hero-peak-span">--</strong>
-          <span class="metric-sub" id="hero-peak-detail">Peak rate: --</span>
-        </article>
-
-        <article class="metric-card">
-          <div class="metric-top">
-            <span class="metric-label" id="hero-bill-label">48h Net Bill</span>
-            <span class="metric-badge savings-badge" id="hero-savings-pill">--</span>
-          </div>
-          <strong class="metric-value" id="hero-net-bill">--</strong>
-          <span class="metric-sub" id="hero-bill-breakdown">Import: -- | Export: --</span>
-        </article>
+        </nav>
       </div>
 
-      <section class="card chart-card" aria-labelledby="chart-heading">
-        <div class="chart-header">
-          <div class="chart-title-group">
-            <h2 id="chart-heading">Load &amp; Solar Forecast</h2>
-            <p class="chart-subtitle" id="chart-subtitle">sensor.home_power &middot; 48h &middot; 60m step</p>
+      <div class="sidebar-bottom">
+        <div class="sidebar-meta-title">Active run</div>
+        <dl class="sidebar-meta-dl">
+          <div class="sidebar-meta-row"><dt>Entity</dt><dd id="side-meta-entity">sensor.home_power</dd></div>
+          <div class="sidebar-meta-row"><dt>Model</dt><dd id="side-meta-model">chronos-3-base</dd></div>
+          <div class="sidebar-meta-row"><dt>Zone</dt><dd id="side-meta-tz">UTC</dd></div>
+        </dl>
+      </div>
+
+      <div class="sidebar-credit">Christo Bosch / Booyaka101</div>
+    </aside>
+
+    <!-- Main Operational Workspace -->
+    <div class="ops-main">
+      <header class="page-head">
+        <div class="page-head-left">
+          <h1 id="main-heading" class="page-title" tabindex="-1">Forecast</h1>
+          <span class="page-sub" id="page-subtitle">Load, solar PV, and tariff horizon</span>
+        </div>
+
+        <div class="page-head-right">
+          <button type="button" id="status-pill-btn" class="status-pill" popovertarget="status-popover" aria-label="System runtime status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-pill-text">Connecting...</span>
+          </button>
+
+          <div id="status-popover" popover="auto" class="status-popover" aria-label="Runtime diagnostics">
+            <div class="popover-title">Runtime diagnostics</div>
+            <dl class="popover-dl">
+              <div><dt>Status</dt><dd id="pop-health">Connecting...</dd></div>
+              <div><dt>Version</dt><dd id="pop-version">v1.3.0</dd></div>
+              <div><dt>Model</dt><dd id="pop-model">--</dd></div>
+              <div><dt>Compute</dt><dd id="pop-device">--</dd></div>
+              <div><dt>VRAM</dt><dd id="pop-vram">--</dd></div>
+              <div><dt>Latency</dt><dd id="pop-latency">--</dd></div>
+              <div><dt>Weather</dt><dd id="pop-weather">--</dd></div>
+            </dl>
           </div>
 
-          <div class="chart-toolbar">
-            <div class="horizon-segmented" role="group" aria-label="Forecast horizon">
-              <button type="button" class="seg-btn" data-horizon="24" aria-pressed="false">24h</button>
-              <button type="button" class="seg-btn" data-horizon="48" aria-pressed="true">48h</button>
-              <button type="button" class="seg-btn" data-horizon="72" aria-pressed="false">72h</button>
-              <button type="button" class="seg-btn" data-horizon="168" aria-pressed="false">7d</button>
+          <button type="button" id="shortcuts-btn" class="icon-btn" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="shortcuts-popover" title="Keyboard shortcuts (?)">?</button>
+
+          <button type="button" id="theme-toggle-btn" class="icon-btn theme-toggle" aria-label="Toggle color theme" title="Toggle theme">
+            <svg class="icon-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="3"/>
+              <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06"/>
+            </svg>
+            <svg class="icon-moon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12.75 9.9A5.25 5.25 0 0 1 6.1 3.25a5.5 5.5 0 1 0 6.65 6.65z"/>
+            </svg>
+            <span class="sr-only label-to-light">Switch to light mode</span>
+            <span class="sr-only label-to-dark">Switch to dark mode</span>
+          </button>
+
+          <button type="button" id="settings-open-btn" class="icon-btn" aria-label="Settings" title="Settings">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M13 8a5 5 0 0 0-.1-.95l1.35-1.05-1.2-2.08-1.6.64a5 5 0 0 0-1.65-.95L9.55 1.9H7.15L6.9 3.6a5 5 0 0 0-1.65.95l-1.6-.64-1.2 2.08L3.8 7.05A5 5 0 0 0 3.7 8c0 .33.03.65.1.95L2.45 10l1.2 2.08 1.6-.64c.48.42 1.04.74 1.65.95l.25 1.7h2.4l.25-1.7a5 5 0 0 0 1.65-.95l1.6.64 1.2-2.08-1.35-1.05c.07-.3.1-.62.1-.95z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="shortcuts-popover" class="shortcuts-popover hidden" role="dialog" aria-label="Keyboard shortcuts">
+        <div class="shortcuts-popover-head">
+          <span>Keyboard shortcuts</span>
+          <button type="button" class="icon-btn" id="shortcuts-close-btn" aria-label="Close shortcuts" style="width:22px;height:22px">&times;</button>
+        </div>
+        <div class="shortcut-row"><span>Run active action</span><kbd>Ctrl+Enter</kbd></div>
+        <div class="shortcut-row"><span>Focus scenario or filter</span><kbd>/</kbd></div>
+        <div class="shortcut-row"><span>Toggle shortcuts</span><kbd>?</kbd></div>
+        <div class="shortcut-row"><span>Close overlays</span><kbd>Esc</kbd></div>
+      </div>
+
+      <div class="workspace-body">
+        <main id="main-content" class="dashboard">
+          <div id="action-banner" class="action-banner" role="status" aria-live="polite" hidden></div>
+
+          <!-- TAB 1: FORECAST -->
+          <section id="view-forecast" role="tabpanel" aria-labelledby="nav-tab-forecast" class="view-panel">
+            <div class="action-strip" aria-label="Now vs Next Tariff and Bill Summary">
+              <article class="metric-card">
+                <div class="metric-top">
+                  <span class="metric-label">Current rate</span>
+                  <div class="metric-badges-inline">
+                    <span class="source-badge" id="hero-source-badge" hidden>HA Sensor</span>
+                    <span class="tier-pill tier-standard" id="hero-tier-pill">
+                      <span id="hero-tier-text">Standard</span>
+                    </span>
+                  </div>
+                </div>
+                <div class="metric-val-row">
+                  <strong class="metric-value" id="hero-current-rate">--</strong>
+                  <span class="plunge-alert" id="hero-plunge-badge" hidden>PLUNGE</span>
+                </div>
+                <span class="metric-sub" id="hero-rate-sub">Profile: --</span>
+              </article>
+
+              <article class="metric-card">
+                <div class="metric-top">
+                  <span class="metric-label">Best charge slot</span>
+                  <span class="metric-badge" id="hero-cheap-countdown">--</span>
+                </div>
+                <strong class="metric-value" id="hero-cheap-span">--</strong>
+                <span class="metric-sub" id="hero-cheap-detail">Avg rate: --</span>
+              </article>
+
+              <article class="metric-card">
+                <div class="metric-top">
+                  <span class="metric-label">Next peak</span>
+                  <span class="metric-badge" id="hero-peak-countdown">--</span>
+                </div>
+                <strong class="metric-value" id="hero-peak-span">--</strong>
+                <span class="metric-sub" id="hero-peak-detail">Peak rate: --</span>
+              </article>
+
+              <article class="metric-card">
+                <div class="metric-top">
+                  <span class="metric-label" id="hero-bill-label">48h net bill</span>
+                  <span class="metric-badge savings-badge" id="hero-savings-pill">--</span>
+                </div>
+                <strong class="metric-value" id="hero-net-bill">--</strong>
+                <span class="metric-sub" id="hero-bill-breakdown">Import: -- | Export: --</span>
+              </article>
             </div>
 
-            <div class="overlay-pills" role="group" aria-label="Chart layers">
-              <label class="pill-toggle">
-                <input type="checkbox" id="toggle-baseline">
-                <span>Baseline</span>
-              </label>
-              <label class="pill-toggle">
-                <input type="checkbox" id="toggle-pv" checked>
-                <span>Solar PV</span>
-              </label>
-              <label class="pill-toggle">
-                <input type="checkbox" id="toggle-net">
-                <span>Net Grid</span>
-              </label>
-              <label class="pill-toggle">
-                <input type="checkbox" id="toggle-tariff">
-                <span>Price Line</span>
-              </label>
-              <label class="pill-toggle">
-                <input type="checkbox" id="toggle-events" checked>
-                <span>Event Bands</span>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <div class="legend-row" aria-label="Chart legend">
-          <span class="legend-item">
-            <span class="swatch swatch-line" style="--swatch-color: var(--chart-history)"></span>
-            History
-          </span>
-          <span class="legend-item">
-            <span class="swatch swatch-line" style="--swatch-color: var(--accent)"></span>
-            Steered p50
-          </span>
-          <span class="legend-item">
-            <span class="swatch swatch-band"></span>
-            p25-p75 / p10-p90
-          </span>
-          <span class="legend-item" id="legend-pv">
-            <span class="swatch swatch-dashed" style="--swatch-color: var(--amber)"></span>
-            Solar PV
-          </span>
-          <span class="legend-item" id="legend-baseline" hidden>
-            <span class="swatch swatch-dashed" style="--swatch-color: var(--chart-baseline)"></span>
-            Baseline p50
-          </span>
-          <span class="legend-item" id="legend-net" hidden>
-            <span class="swatch swatch-line" style="--swatch-color: var(--green)"></span>
-            Net Grid
-          </span>
-          <span class="legend-item" id="legend-tariff" hidden>
-            <span class="swatch swatch-line" style="--swatch-color: var(--violet)"></span>
-            Tariff Rate
-          </span>
-          <span class="legend-item">
-            <span class="swatch-tier-bar" aria-hidden="true"></span>
-            Tariff Tier Strip
-          </span>
-        </div>
-
-        <div class="chart-stage" id="chart-stage">
-          <svg id="fan-chart" viewBox="0 0 1160 320" role="img" tabindex="0" aria-label="Interactive load and solar forecast fan chart. Use Left and Right arrow keys to inspect steps.">
-            <title>ChronosCast Load and Solar Fan Chart</title>
-          </svg>
-          <div id="chart-tooltip" class="chart-tooltip" hidden></div>
-        </div>
-
-        <div class="chart-stats-strip" id="delta-kpis">
-          <div class="chart-stat">
-            <span class="stat-label">Horizon Load</span>
-            <strong class="stat-val" id="kpi-steered-kwh">--</strong>
-            <span class="stat-sub" id="kpi-steered-band">p10-p90: --</span>
-          </div>
-          <div class="chart-stat">
-            <span class="stat-label">Delta vs Baseline</span>
-            <strong class="stat-val" id="kpi-delta-kwh">--</strong>
-            <span class="stat-sub" id="kpi-delta-pct">Unsteered</span>
-          </div>
-          <div class="chart-stat">
-            <span class="stat-label">Peak Load</span>
-            <strong class="stat-val" id="kpi-peak-kw">--</strong>
-            <span class="stat-sub" id="kpi-peak-time">--</span>
-          </div>
-          <div class="chart-stat">
-            <span class="stat-label">Solar Yield</span>
-            <strong class="stat-val" id="kpi-pv-kwh">--</strong>
-            <span class="stat-sub" id="kpi-net-kwh">Net import: --</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="card command-card" aria-label="What-If Scenario Steering">
-        <form id="forecast-form" class="command-form">
-          <div class="command-bar">
-            <label for="scenario-input" class="sr-only">What-if scenario prompt</label>
-            <input
-              id="scenario-input"
-              name="scenario_text"
-              type="text"
-              autocomplete="off"
-              placeholder="Describe what-if events (e.g. Hosting 6 guests Sat-Sun + EV charging Saturday night)"
-            >
-            <button type="button" id="toggle-save-btn" class="btn btn-secondary">+ Save</button>
-            <button type="submit" id="run-btn" class="btn btn-primary">
-              <span class="btn-label">Run</span>
-            </button>
-          </div>
-
-          <div id="save-inline-row" class="save-inline-row" hidden>
-            <label for="scenario-name-input" class="sr-only">Preset name</label>
-            <input id="scenario-name-input" type="text" placeholder="Name this scenario preset..." autocomplete="off">
-            <button type="button" id="save-scenario-btn" class="btn btn-primary btn-sm">Save Preset</button>
-            <button type="button" id="cancel-save-btn" class="btn btn-secondary btn-sm">Cancel</button>
-          </div>
-
-          <div class="chips-bar">
-            <div class="saved-chips" id="saved-scenarios-list" aria-live="polite">
-              <span class="chip-placeholder">Loading scenarios...</span>
-            </div>
-            <button type="button" id="reset-scenario-btn" class="chip chip-reset" hidden>Reset</button>
-          </div>
-
-          <details class="options-drawer" id="options-drawer">
-            <summary id="options-summary">Options &middot; 60m &middot; chronos-3-base &middot; TOU &middot; Demo 14d &middot; PV 1.0x</summary>
-            <div class="options-body">
-              <div class="options-grid">
-                <div class="field">
-                  <label for="resolution-select">Resolution</label>
-                  <select id="resolution-select" name="step_minutes">
-                    <option value="15">15 min</option>
-                    <option value="60" selected>60 min</option>
-                  </select>
+            <section class="card card-flush chart-card" aria-labelledby="chart-heading">
+              <div class="chart-header">
+                <div class="chart-title-group">
+                  <h2 id="chart-heading">Load &amp; solar forecast</h2>
+                  <p class="chart-subtitle" id="chart-subtitle">sensor.home_power &middot; 48h &middot; 60m step</p>
                 </div>
 
-                <div class="field">
-                  <label for="model-select">Chronos-3 Model</label>
-                  <select id="model-select" name="model_id">
-                    <option value="amazon/chronos-3-base">chronos-3-base</option>
-                    <option value="amazon/chronos-3-small">chronos-3-small</option>
-                    <option value="amazon/chronos-3-mini">chronos-3-mini</option>
-                    <option value="amazon/chronos-3-tiny">chronos-3-tiny</option>
-                  </select>
-                </div>
+                <div class="chart-toolbar">
+                  <div class="horizon-segmented" role="group" aria-label="Forecast horizon">
+                    <button type="button" class="seg-btn" data-horizon="24" aria-pressed="false">24h</button>
+                    <button type="button" class="seg-btn" data-horizon="48" aria-pressed="true">48h</button>
+                    <button type="button" class="seg-btn" data-horizon="72" aria-pressed="false">72h</button>
+                    <button type="button" class="seg-btn" data-horizon="168" aria-pressed="false">7d</button>
+                  </div>
 
-                <div class="field">
-                  <label for="tariff-profile-select">Tariff Profile</label>
-                  <select id="tariff-profile-select" name="tariff_profile">
-                    <option value="tou_peak_offpeak" selected>TOU Peak / Off-Peak</option>
-                    <option value="dynamic_spot">Dynamic Spot (Agile)</option>
-                    <option value="flat">Flat Rate</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="tariff-input">Base Rate ($/kWh)</label>
-                  <input id="tariff-input" name="tariff_per_kwh" type="number" step="0.01" min="0" value="0.28">
-                </div>
-
-                <div class="field">
-                  <label for="entity-input">Load Entity</label>
-                  <input id="entity-input" name="entity_id" type="text" value="sensor.home_power" autocomplete="off">
-                </div>
-
-                <div class="field">
-                  <label for="source-select">History Source</label>
-                  <select id="source-select" name="history_source">
-                    <option value="demo" selected>Demo 14d Household</option>
-                    <option value="live">Live Home Assistant</option>
-                    <option value="csv">Uploaded CSV</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="pv-dampening-input">
-                    PV Dampening (<output id="pv-dampening-out" for="pv-dampening-input">1.00x</output>)
-                  </label>
-                  <input id="pv-dampening-input" name="pv_dampening" type="range" min="0.1" max="1.5" step="0.05" value="1.0">
-                </div>
-
-                <div class="field field-check">
-                  <label class="checkbox-label" for="conformal-checkbox">
-                    <input type="checkbox" id="conformal-checkbox" name="conformal_calibrate">
-                    <span>Conformal Bands</span>
-                  </label>
+                  <div class="overlay-pills" role="group" aria-label="Chart layers">
+                    <label class="pill-toggle" style="--chip-color: var(--ink-2)">
+                      <input type="checkbox" id="toggle-baseline">
+                      <span class="pill-swatch" aria-hidden="true"></span>
+                      <span>Baseline</span>
+                    </label>
+                    <label class="pill-toggle" style="--chip-color: var(--ochre)">
+                      <input type="checkbox" id="toggle-pv" checked>
+                      <span class="pill-swatch" aria-hidden="true"></span>
+                      <span>Solar PV</span>
+                    </label>
+                    <label class="pill-toggle" style="--chip-color: var(--forest)">
+                      <input type="checkbox" id="toggle-net">
+                      <span class="pill-swatch" aria-hidden="true"></span>
+                      <span>Net Grid</span>
+                    </label>
+                    <label class="pill-toggle" style="--chip-color: var(--steel)">
+                      <input type="checkbox" id="toggle-tariff">
+                      <span class="pill-swatch" aria-hidden="true"></span>
+                      <span>Price Line</span>
+                    </label>
+                    <label class="pill-toggle" style="--chip-color: var(--steel)">
+                      <input type="checkbox" id="toggle-events" checked>
+                      <span class="pill-swatch" aria-hidden="true"></span>
+                      <span>Event Bands</span>
+                    </label>
+                  </div>
                 </div>
               </div>
 
-              <div class="csv-dropzone" id="csv-dropzone">
-                <input type="file" id="csv-file-input" class="sr-only" accept=".csv,text/csv">
-                <div class="csv-drop-content">
-                  <span class="csv-drop-text">Drop CSV history here (<code>timestamp,value</code> or Home Assistant export)</span>
-                  <span class="csv-status" id="csv-upload-status">No CSV uploaded</span>
+              <div class="legend-row" aria-label="Chart legend">
+                <span class="legend-item">
+                  <span class="swatch swatch-line" style="--swatch-color: var(--chart-history)"></span>
+                  History
+                </span>
+                <span class="legend-item">
+                  <span class="swatch swatch-line" style="--swatch-color: var(--accent)"></span>
+                  Steered p50
+                </span>
+                <span class="legend-item">
+                  <span class="swatch swatch-band"></span>
+                  p25-p75 / p10-p90
+                </span>
+                <span class="legend-item" id="legend-pv">
+                  <span class="swatch swatch-dashed" style="--swatch-color: var(--ochre)"></span>
+                  Solar PV
+                </span>
+                <span class="legend-item" id="legend-baseline" hidden>
+                  <span class="swatch swatch-dashed" style="--swatch-color: var(--chart-baseline)"></span>
+                  Baseline p50
+                </span>
+                <span class="legend-item" id="legend-net" hidden>
+                  <span class="swatch swatch-line" style="--swatch-color: var(--forest)"></span>
+                  Net Grid
+                </span>
+                <span class="legend-item" id="legend-tariff" hidden>
+                  <span class="swatch swatch-line" style="--swatch-color: var(--steel)"></span>
+                  Tariff Rate
+                </span>
+                <span class="legend-item">
+                  <span class="swatch-tier-bar" aria-hidden="true"></span>
+                  Tariff Tier Strip
+                </span>
+              </div>
+
+              <div class="chart-stage stage-dots" id="chart-stage">
+                <svg id="fan-chart" viewBox="0 0 1160 320" role="img" tabindex="0" aria-label="Interactive load and solar forecast fan chart. Use Left and Right arrow keys to inspect steps.">
+                  <title>ChronosCast Load and Solar Fan Chart</title>
+                </svg>
+                <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+              </div>
+
+              <div class="chart-stats-strip" id="delta-kpis">
+                <div class="chart-stat">
+                  <span class="stat-label">Horizon load</span>
+                  <strong class="stat-val" id="kpi-steered-kwh">--</strong>
+                  <span class="stat-sub" id="kpi-steered-band">p10-p90: --</span>
                 </div>
-                <label for="csv-file-input" class="btn btn-secondary btn-sm dropzone-trigger">Browse CSV</label>
-              </div>
-            </div>
-          </details>
-        </form>
-
-        <div class="statements-section" id="statements-bar" aria-live="polite" hidden>
-          <div class="statements-header">
-            <span class="statements-label">Active Chronos-3 Statements</span>
-            <span class="statements-count" id="statements-count">0 active</span>
-          </div>
-          <div class="statements-cards" id="statements-list"></div>
-        </div>
-      </section>
-
-      <section class="aggregates-strip" id="aggregates-grid" aria-label="Horizon energy and cost estimates">
-        <div class="empty-card">Loading horizon cost estimates...</div>
-      </section>
-    </section>
-
-    <!-- TAB 2: ACCURACY -->
-    <section id="view-accuracy" role="tabpanel" aria-labelledby="nav-tab-accuracy" class="view-panel" hidden>
-      <section class="card" aria-labelledby="calibration-heading">
-        <div class="panel-header">
-          <div>
-            <div class="heading-badge-row">
-              <h2 id="calibration-heading">Calibration vs historical_shift</h2>
-              <span class="cal-mode-badge" id="cal-mode-badge">Demo Backtest</span>
-            </div>
-            <p class="panel-hint">Out-of-sample rolling backtest accuracy and p10-p90 interval coverage.</p>
-          </div>
-          <div class="panel-actions-row">
-            <button type="button" id="run-backtest-btn" class="btn btn-primary btn-sm">Run Chronos-3 Backtest</button>
-            <button type="button" id="score-runs-btn" class="btn btn-secondary btn-sm">Score Realized Runs</button>
-            <button type="button" id="refresh-cal-btn" class="btn btn-secondary btn-sm">Refresh</button>
-          </div>
-        </div>
-
-        <div class="cal-metrics" id="cal-metrics">
-          <div class="cal-stat">
-            <span class="metric-label">Chronos-3 MAE</span>
-            <strong id="cal-mae">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">RMSE</span>
-            <strong id="cal-rmse">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">p10-p90 Coverage</span>
-            <strong id="cal-coverage">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">Skill vs historical_shift</span>
-            <strong id="cal-skill">--</strong>
-          </div>
-        </div>
-
-        <div class="sparkline-box">
-          <div class="sparkline-header">
-            <span class="metric-label">24-Hour Hourly MAE Profile (kW)</span>
-            <span class="code-meta" id="cal-spark-summary">--</span>
-          </div>
-          <svg id="cal-sparkline" viewBox="0 0 1100 175" role="img" aria-label="24-hour hourly MAE bar chart">
-            <title>24-hour hourly MAE bar chart</title>
-          </svg>
-        </div>
-
-        <div tabindex="0" role="region" aria-labelledby="cal-table-caption" class="table-wrapper cal-table-wrap">
-          <table>
-            <caption id="cal-table-caption" class="sr-only">Scored calibration backtest runs</caption>
-            <thead>
-              <tr>
-                <th scope="col">Time</th>
-                <th scope="col">Model</th>
-                <th scope="col">Horizon</th>
-                <th scope="col">MAE (kW)</th>
-                <th scope="col">RMSE (kW)</th>
-                <th scope="col">Coverage</th>
-                <th scope="col">Skill</th>
-              </tr>
-            </thead>
-            <tbody id="cal-runs-body">
-              <tr><td colspan="7">Loading calibration runs...</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </section>
-
-    <!-- TAB 3: INTEGRATIONS -->
-    <section id="view-integrations" role="tabpanel" aria-labelledby="nav-tab-integrations" class="view-panel" hidden>
-      <section class="card inspector-panel" aria-labelledby="inspector-heading">
-        <div class="panel-header">
-          <div>
-            <h2 id="inspector-heading">Home Assistant &amp; EMHASS Integrations</h2>
-            <p class="panel-hint">Inspect sensor payloads, YAML configuration, sortable forecast table, or push live.</p>
-          </div>
-          <div class="publish-actions">
-            <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm">Download JSON</button>
-            <button type="button" id="download-csv-btn" class="btn btn-secondary btn-sm">Download CSV</button>
-            <button type="button" id="publish-hafo-btn" class="btn btn-secondary btn-sm">Push HAFO Sensor</button>
-            <button type="button" id="publish-emhass-btn" class="btn btn-primary btn-sm">Push EMHASS MPC</button>
-          </div>
-        </div>
-
-        <div class="tabs">
-          <div role="tablist" aria-label="Payload and forecast views" class="tablist" data-tabgroup="sub">
-            <button type="button" role="tab" id="tab-hafo" aria-selected="true" tabindex="0" data-panel="panel-hafo">
-              HAFO Sensor JSON
-            </button>
-            <button type="button" role="tab" id="tab-emhass" aria-selected="false" tabindex="-1" data-panel="panel-emhass">
-              EMHASS MPC
-            </button>
-            <button type="button" role="tab" id="tab-ha-yaml" aria-selected="false" tabindex="-1" data-panel="panel-ha-yaml">
-              Home Assistant YAML
-            </button>
-            <button type="button" role="tab" id="tab-hourly" aria-selected="false" tabindex="-1" data-panel="panel-hourly">
-              Forecast Table
-            </button>
-          </div>
-
-          <div id="panel-hafo" role="tabpanel" aria-labelledby="tab-hafo" class="tabpanel">
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta" id="hafo-meta">POST /api/states/sensor.chronoscast_home_power_forecast</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="hafo-json">Copy</button>
-              </div>
-              <pre id="hafo-json" class="json-view">Loading...</pre>
-            </div>
-          </div>
-
-          <div id="panel-emhass" role="tabpanel" aria-labelledby="tab-emhass" class="tabpanel" hidden>
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta" id="emhass-meta">POST /action/naive-mpc-optim</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="emhass-json">Copy</button>
-              </div>
-              <pre id="emhass-json" class="json-view">Loading...</pre>
-            </div>
-          </div>
-
-          <div id="panel-ha-yaml" role="tabpanel" aria-labelledby="tab-ha-yaml" class="tabpanel" hidden>
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta">configuration.yaml / rest_command &amp; template sensor snippet</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="ha-yaml-view">Copy</button>
-              </div>
-              <pre id="ha-yaml-view" class="json-view">Loading Home Assistant YAML...</pre>
-            </div>
-          </div>
-
-          <div id="panel-hourly" role="tabpanel" aria-labelledby="tab-hourly" class="tabpanel" hidden>
-            <div class="panel-inner">
-              <div class="table-toolbar">
-                <div class="filter-field">
-                  <label for="table-filter-input" class="sr-only">Filter forecast rows</label>
-                  <input id="table-filter-input" type="search" placeholder="Filter by UTC time or tier (plunge, cheap, standard, peak)...">
+                <div class="chart-stat">
+                  <span class="stat-label">Delta vs baseline</span>
+                  <strong class="stat-val" id="kpi-delta-kwh">--</strong>
+                  <span class="stat-sub" id="kpi-delta-pct">Unsteered</span>
                 </div>
-                <span class="code-meta" id="table-row-count">0 rows</span>
+                <div class="chart-stat">
+                  <span class="stat-label">Peak load</span>
+                  <strong class="stat-val" id="kpi-peak-kw">--</strong>
+                  <span class="stat-sub" id="kpi-peak-time">--</span>
+                </div>
+                <div class="chart-stat">
+                  <span class="stat-label">Solar yield</span>
+                  <strong class="stat-val" id="kpi-pv-kwh">--</strong>
+                  <span class="stat-sub" id="kpi-net-kwh">Net import: --</span>
+                </div>
               </div>
-              <div tabindex="0" role="region" aria-labelledby="hourly-table-caption" class="table-wrapper hourly-table-wrap">
-                <table class="responsive-forecast-table">
-                  <caption id="hourly-table-caption" class="sr-only">Sortable load, solar PV, net grid flow, and tariff forecast values</caption>
+            </section>
+
+            <section class="card command-card" aria-label="What-If Scenario Steering">
+              <form id="forecast-form" class="command-form">
+                <div class="command-bar">
+                  <div class="command-input-wrap">
+                    <label for="scenario-input" class="sr-only">What-if scenario prompt</label>
+                    <input
+                      id="scenario-input"
+                      name="scenario_text"
+                      type="text"
+                      autocomplete="off"
+                      placeholder="Describe what-if events (e.g. Hosting 6 guests Sat-Sun + EV charging Saturday night)"
+                    >
+                    <kbd class="command-kbd-hint">/</kbd>
+                  </div>
+                  <button type="button" id="toggle-save-btn" class="btn btn-secondary">+ Save</button>
+                  <button type="submit" id="run-btn" class="btn btn-primary" title="Run forecast (Ctrl+Enter)">
+                    <span class="btn-label">Run</span>
+                  </button>
+                </div>
+
+                <div id="save-inline-row" class="save-inline-row" hidden>
+                  <label for="scenario-name-input" class="sr-only">Preset name</label>
+                  <input id="scenario-name-input" type="text" placeholder="Name this scenario preset..." autocomplete="off">
+                  <button type="button" id="save-scenario-btn" class="btn btn-primary btn-sm">Save preset</button>
+                  <button type="button" id="cancel-save-btn" class="btn btn-secondary btn-sm">Cancel</button>
+                </div>
+
+                <div class="chips-bar">
+                  <div class="saved-chips" id="saved-scenarios-list" aria-live="polite">
+                    <span class="chip-placeholder">Loading scenarios...</span>
+                  </div>
+                  <button type="button" id="reset-scenario-btn" class="chip chip-reset" hidden>Reset</button>
+                </div>
+
+                <details class="options-drawer" id="options-drawer">
+                  <summary id="options-summary">Options &middot; 60m &middot; chronos-3-base &middot; TOU &middot; Demo 14d &middot; PV 1.0x</summary>
+                  <div class="options-body">
+                    <div class="options-grid">
+                      <div class="field">
+                        <label for="resolution-select">Resolution</label>
+                        <div class="select-wrap">
+                          <select id="resolution-select" name="step_minutes" class="custom-select">
+                            <option value="15">15 min</option>
+                            <option value="60" selected>60 min</option>
+                          </select>
+                          <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label for="model-select">Chronos-3 model</label>
+                        <div class="select-wrap">
+                          <select id="model-select" name="model_id" class="custom-select">
+                            <option value="amazon/chronos-3-base">chronos-3-base</option>
+                            <option value="amazon/chronos-3-small">chronos-3-small</option>
+                            <option value="amazon/chronos-3-mini">chronos-3-mini</option>
+                            <option value="amazon/chronos-3-tiny">chronos-3-tiny</option>
+                          </select>
+                          <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label for="tariff-profile-select">Tariff profile</label>
+                        <div class="select-wrap">
+                          <select id="tariff-profile-select" name="tariff_profile" class="custom-select">
+                            <option value="tou_peak_offpeak" selected>TOU Peak / Off-Peak</option>
+                            <option value="dynamic_spot">Dynamic Spot (Agile)</option>
+                            <option value="flat">Flat Rate</option>
+                          </select>
+                          <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label for="tariff-input">Base rate ($/kWh)</label>
+                        <input id="tariff-input" name="tariff_per_kwh" type="number" step="0.01" min="0" value="0.28">
+                      </div>
+
+                      <div class="field">
+                        <label for="entity-input">Load entity</label>
+                        <input id="entity-input" name="entity_id" type="text" value="sensor.home_power" autocomplete="off" class="mono">
+                      </div>
+
+                      <div class="field">
+                        <label for="source-select">History source</label>
+                        <div class="select-wrap">
+                          <select id="source-select" name="history_source" class="custom-select">
+                            <option value="demo" selected>Demo 14d Household</option>
+                            <option value="live">Live Home Assistant</option>
+                            <option value="csv">Uploaded CSV</option>
+                          </select>
+                          <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label for="pv-dampening-input">
+                          PV dampening (<output id="pv-dampening-out" for="pv-dampening-input">1.00x</output>)
+                        </label>
+                        <input id="pv-dampening-input" name="pv_dampening" type="range" min="0.1" max="1.5" step="0.05" value="1.0">
+                      </div>
+
+                      <div class="field field-check">
+                        <label class="switch-row" for="conformal-checkbox">
+                          <span class="switch-label-text">Conformal bands</span>
+                          <span class="sw-control sw-compact">
+                            <input type="checkbox" class="sw-input" id="conformal-checkbox" name="conformal_calibrate">
+                            <span class="sw-track"><span class="sw-thumb"></span></span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="csv-dropzone" id="csv-dropzone">
+                      <input type="file" id="csv-file-input" class="sr-only" accept=".csv,text/csv">
+                      <div class="csv-drop-content">
+                        <span class="csv-drop-text">Drop CSV history here (<code>timestamp,value</code> or Home Assistant export)</span>
+                        <span class="csv-status" id="csv-upload-status">No CSV uploaded</span>
+                      </div>
+                      <label for="csv-file-input" class="btn btn-secondary btn-sm dropzone-trigger">Browse CSV</label>
+                    </div>
+                  </div>
+                </details>
+              </form>
+
+              <div class="statements-section" id="statements-bar" aria-live="polite" hidden>
+                <div class="statements-header">
+                  <span class="statements-label">Active Chronos-3 statements</span>
+                  <span class="statements-count" id="statements-count">0 active</span>
+                </div>
+                <div class="statements-cards" id="statements-list"></div>
+              </div>
+            </section>
+
+            <section class="aggregates-strip" id="aggregates-grid" aria-label="Horizon energy and cost estimates">
+              <div class="empty-card">Loading horizon cost estimates...</div>
+            </section>
+          </section>
+
+          <!-- TAB 2: ACCURACY -->
+          <section id="view-accuracy" role="tabpanel" aria-labelledby="nav-tab-accuracy" class="view-panel" hidden>
+            <section class="card card-flush" aria-labelledby="calibration-heading">
+              <div class="panel-header">
+                <div>
+                  <div class="heading-badge-row">
+                    <h2 id="calibration-heading">Calibration vs historical_shift</h2>
+                    <span class="cal-mode-badge" id="cal-mode-badge">Demo Backtest</span>
+                  </div>
+                  <p class="panel-hint">Out-of-sample rolling backtest accuracy and p10-p90 interval coverage.</p>
+                </div>
+                <div class="panel-actions-row">
+                  <button type="button" id="run-backtest-btn" class="btn btn-primary btn-sm">Run Chronos-3 backtest</button>
+                  <button type="button" id="score-runs-btn" class="btn btn-secondary btn-sm">Score realized runs</button>
+                  <button type="button" id="refresh-cal-btn" class="btn btn-secondary btn-sm">Refresh</button>
+                </div>
+              </div>
+
+              <div class="cal-metrics" id="cal-metrics">
+                <div class="cal-stat">
+                  <span class="stat-label">Chronos-3 MAE</span>
+                  <strong id="cal-mae">--</strong>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">RMSE</span>
+                  <strong id="cal-rmse">--</strong>
+                </div>
+                <div class="cal-stat cal-stat-gauge">
+                  <div class="cal-stat-copy">
+                    <span class="stat-label">p10-p90 coverage</span>
+                    <strong id="cal-coverage">--</strong>
+                  </div>
+                  <svg class="cov-ring" viewBox="0 0 40 40" aria-hidden="true">
+                    <circle class="cov-ring-track" cx="20" cy="20" r="15"/>
+                    <circle class="cov-ring-fill" id="cal-cov-ring" cx="20" cy="20" r="15" stroke-dasharray="94.25" stroke-dashoffset="94.25"/>
+                  </svg>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">Skill vs historical_shift</span>
+                  <strong id="cal-skill">--</strong>
+                </div>
+              </div>
+
+              <div class="sparkline-box stage-dots">
+                <div class="sparkline-header">
+                  <span class="stat-label">24-hour hourly MAE profile (kW)</span>
+                  <span class="code-meta" id="cal-spark-summary">--</span>
+                </div>
+                <svg id="cal-sparkline" viewBox="0 0 1100 175" role="img" aria-label="24-hour hourly MAE bar chart">
+                  <title>24-hour hourly MAE bar chart</title>
+                </svg>
+              </div>
+
+              <div tabindex="0" role="region" aria-labelledby="cal-table-caption" class="table-wrapper cal-table-wrap">
+                <table>
+                  <caption id="cal-table-caption" class="sr-only">Scored calibration backtest runs</caption>
                   <thead>
                     <tr>
-                      <th scope="col" aria-sort="ascending"><button type="button" class="sort-btn" data-sort-key="time" id="table-time-header">Time</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="base">Baseline p50</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p10">p10</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p25">p25</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p50">Steered p50</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p75">p75</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p90">p90</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="delta">Delta</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="pv">Solar PV</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="net">Net Grid</button></th>
-                      <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="rate">Rate &amp; Tier</button></th>
+                      <th scope="col">Time</th>
+                      <th scope="col">Model</th>
+                      <th scope="col">Horizon</th>
+                      <th scope="col">MAE (kW)</th>
+                      <th scope="col">RMSE (kW)</th>
+                      <th scope="col">Coverage</th>
+                      <th scope="col">Skill</th>
                     </tr>
                   </thead>
-                  <tbody id="hourly-body">
-                    <tr><td colspan="11">Loading forecast rows...</td></tr>
+                  <tbody id="cal-runs-body">
+                    <tr><td colspan="7">Loading calibration runs...</td></tr>
                   </tbody>
                 </table>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
-    </section>
+            </section>
+          </section>
 
-    <!-- TAB 4: OPTIMIZER (MPC) -->
-    <section id="view-mpc" role="tabpanel" aria-labelledby="nav-tab-mpc" class="view-panel" hidden>
-      <section class="card" aria-labelledby="mpc-heading">
-        <div class="panel-header">
-          <div>
-            <div class="heading-badge-row">
-              <h2 id="mpc-heading">MPC Energy Optimizer</h2>
-              <span class="cal-mode-badge" id="mpc-solver-badge">HiGHS MILP</span>
-            </div>
-            <p class="panel-hint" id="mpc-context-meta">Optimize battery, EV charging, and deferrable loads over the active forecast.</p>
-          </div>
-          <div class="panel-actions-row">
-            <button type="button" id="run-mpc-btn" class="btn btn-primary btn-sm">Run MPC Optimizer</button>
-          </div>
-        </div>
+          <!-- TAB 3: INTEGRATIONS -->
+          <section id="view-integrations" role="tabpanel" aria-labelledby="nav-tab-integrations" class="view-panel" hidden>
+            <section class="card card-flush inspector-panel" aria-labelledby="inspector-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="inspector-heading">Home Assistant &amp; EMHASS integrations</h2>
+                  <p class="panel-hint">Inspect sensor payloads, YAML configuration, sortable forecast table, or push live.</p>
+                </div>
+                <div class="publish-actions">
+                  <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm">Download JSON</button>
+                  <button type="button" id="download-csv-btn" class="btn btn-secondary btn-sm">Download CSV</button>
+                  <button type="button" id="publish-hafo-btn" class="btn btn-secondary btn-sm">Push HAFO sensor</button>
+                  <button type="button" id="publish-emhass-btn" class="btn btn-primary btn-sm">Push EMHASS MPC</button>
+                </div>
+              </div>
 
-        <div id="mpc-unavailable-banner" class="mpc-alert" role="note" hidden>
-          HiGHS MILP solver is unavailable on this worker. Install the optional MPC extra with
-          <code>pip install "chronoscast[mpc]"</code> and restart ChronosCast.
-        </div>
+              <div class="tabs">
+                <div role="tablist" aria-label="Payload and forecast views" class="tablist" data-tabgroup="sub">
+                  <button type="button" role="tab" id="tab-hafo" aria-selected="true" tabindex="0" data-panel="panel-hafo">
+                    HAFO Sensor JSON
+                  </button>
+                  <button type="button" role="tab" id="tab-emhass" aria-selected="false" tabindex="-1" data-panel="panel-emhass">
+                    EMHASS MPC
+                  </button>
+                  <button type="button" role="tab" id="tab-ha-yaml" aria-selected="false" tabindex="-1" data-panel="panel-ha-yaml">
+                    Home Assistant YAML
+                  </button>
+                  <button type="button" role="tab" id="tab-hourly" aria-selected="false" tabindex="-1" data-panel="panel-hourly">
+                    Forecast Table
+                  </button>
+                </div>
 
-        <div class="mpc-metrics" aria-label="MPC optimization KPIs">
-          <div class="cal-stat">
-            <span class="metric-label">Optimized Cost</span>
-            <strong id="mpc-kpi-opt-cost">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">Baseline Cost</span>
-            <strong id="mpc-kpi-base-cost">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">Savings</span>
-            <strong id="mpc-kpi-savings">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">Final SoC</span>
-            <strong id="mpc-kpi-final-soc">--</strong>
-          </div>
-          <div class="cal-stat">
-            <span class="metric-label">Max Reserve</span>
-            <strong id="mpc-kpi-max-reserve">--</strong>
-          </div>
-        </div>
+                <div id="panel-hafo" role="tabpanel" aria-labelledby="tab-hafo" class="tabpanel">
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta" id="hafo-meta">POST /api/states/sensor.chronoscast_home_power_forecast</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="hafo-json">Copy</button>
+                    </div>
+                    <pre id="hafo-json" class="json-view">Loading...</pre>
+                  </div>
+                </div>
 
-        <div class="mpc-controls">
-          <div class="options-grid">
-            <div class="field">
-              <label for="mpc-battery-capacity">Battery Capacity (kWh)</label>
-              <input id="mpc-battery-capacity" type="number" step="0.5" min="0" value="13.5">
-            </div>
-            <div class="field">
-              <label for="mpc-soc-init">Initial SoC (%)</label>
-              <input id="mpc-soc-init" type="number" step="1" min="0" max="100" value="50">
-            </div>
-            <div class="field">
-              <label for="mpc-soc-min">Min SoC (%)</label>
-              <input id="mpc-soc-min" type="number" step="1" min="0" max="100" value="10">
-            </div>
-            <div class="field">
-              <label for="mpc-soc-max">Max SoC (%)</label>
-              <input id="mpc-soc-max" type="number" step="1" min="0" max="100" value="95">
-            </div>
-            <div class="field">
-              <label for="mpc-max-charge">Max Charge (kW)</label>
-              <input id="mpc-max-charge" type="number" step="0.1" min="0" value="5.0">
-            </div>
-            <div class="field">
-              <label for="mpc-max-discharge">Max Discharge (kW)</label>
-              <input id="mpc-max-discharge" type="number" step="0.1" min="0" value="5.0">
-            </div>
-            <div class="field">
-              <label for="mpc-uncertainty-mode">Uncertainty Mode</label>
-              <select id="mpc-uncertainty-mode">
-                <option value="chance_constrained" selected>Chance-constrained</option>
-                <option value="expected">Expected (p50)</option>
-                <option value="worst_case">Worst-case (p90/p10)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="mpc-chance-alpha">Chance Alpha (0-1)</label>
-              <input id="mpc-chance-alpha" type="number" step="0.05" min="0" max="1" value="0.8">
-            </div>
-          </div>
+                <div id="panel-emhass" role="tabpanel" aria-labelledby="tab-emhass" class="tabpanel" hidden>
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta" id="emhass-meta">POST /action/naive-mpc-optim</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="emhass-json">Copy</button>
+                    </div>
+                    <pre id="emhass-json" class="json-view">Loading...</pre>
+                  </div>
+                </div>
 
-          <div class="mpc-toggle-block">
-            <label class="checkbox-label" for="mpc-ev-enabled">
-              <input type="checkbox" id="mpc-ev-enabled">
-              <span>Include EV Charging Deadline</span>
-            </label>
-            <div id="mpc-ev-fields" class="options-grid mpc-subgrid" hidden>
-              <div class="field">
-                <label for="mpc-ev-capacity">EV Capacity (kWh)</label>
-                <input id="mpc-ev-capacity" type="number" step="1" min="1" value="60">
-              </div>
-              <div class="field">
-                <label for="mpc-ev-init-soc">EV Initial SoC (%)</label>
-                <input id="mpc-ev-init-soc" type="number" step="1" min="0" max="100" value="30">
-              </div>
-              <div class="field">
-                <label for="mpc-ev-target-soc">EV Target SoC (%)</label>
-                <input id="mpc-ev-target-soc" type="number" step="1" min="0" max="100" value="80">
-              </div>
-              <div class="field">
-                <label for="mpc-ev-max-kw">EV Max Charge (kW)</label>
-                <input id="mpc-ev-max-kw" type="number" step="0.1" min="0.5" value="7.4">
-              </div>
-              <div class="field">
-                <label for="mpc-ev-departure">Departure Step (blank = end)</label>
-                <input id="mpc-ev-departure" type="number" step="1" min="1" placeholder="end">
-              </div>
-            </div>
-          </div>
+                <div id="panel-ha-yaml" role="tabpanel" aria-labelledby="tab-ha-yaml" class="tabpanel" hidden>
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta">configuration.yaml / rest_command &amp; template sensor snippet</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="ha-yaml-view">Copy</button>
+                    </div>
+                    <pre id="ha-yaml-view" class="json-view">Loading Home Assistant YAML...</pre>
+                  </div>
+                </div>
 
-          <div class="mpc-toggle-block">
-            <label class="checkbox-label" for="mpc-def-enabled">
-              <input type="checkbox" id="mpc-def-enabled">
-              <span>Include Deferrable Load (Heat Pump / Hot Water)</span>
-            </label>
-            <div id="mpc-def-fields" class="options-grid mpc-subgrid" hidden>
-              <div class="field">
-                <label for="mpc-def-name">Load Name</label>
-                <input id="mpc-def-name" type="text" value="heat_pump" autocomplete="off">
+                <div id="panel-hourly" role="tabpanel" aria-labelledby="tab-hourly" class="tabpanel" hidden>
+                  <div class="panel-inner">
+                    <div class="table-toolbar">
+                      <div class="filter-field">
+                        <label for="table-filter-input" class="sr-only">Filter forecast rows</label>
+                        <input id="table-filter-input" type="search" placeholder="Filter by time or tier (plunge, cheap, standard, peak)... (/)">
+                      </div>
+                      <span class="code-meta" id="table-row-count">0 rows</span>
+                    </div>
+                    <div tabindex="0" role="region" aria-labelledby="hourly-table-caption" class="table-wrapper hourly-table-wrap">
+                      <table class="responsive-forecast-table">
+                        <caption id="hourly-table-caption" class="sr-only">Sortable load, solar PV, net grid flow, and tariff forecast values</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col" aria-sort="ascending"><button type="button" class="sort-btn" data-sort-key="time" id="table-time-header">Time</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="base">Baseline p50</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p10">p10</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p25">p25</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p50">Steered p50</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p75">p75</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="p90">p90</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="delta">Delta</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="pv">Solar PV</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="net">Net Grid</button></th>
+                            <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="rate">Rate &amp; Tier</button></th>
+                          </tr>
+                        </thead>
+                        <tbody id="hourly-body">
+                          <tr><td colspan="11">Loading forecast rows...</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="field">
-                <label for="mpc-def-power">Power (kW)</label>
-                <input id="mpc-def-power" type="number" step="0.1" min="0.1" value="2.5">
-              </div>
-              <div class="field">
-                <label for="mpc-def-duration">Duration (steps)</label>
-                <input id="mpc-def-duration" type="number" step="1" min="1" value="3">
-              </div>
-              <div class="field">
-                <label for="mpc-def-start">Window Start Step</label>
-                <input id="mpc-def-start" type="number" step="1" min="0" value="0">
-              </div>
-              <div class="field">
-                <label for="mpc-def-end">Window End Step (blank = end)</label>
-                <input id="mpc-def-end" type="number" step="1" min="1" placeholder="end">
-              </div>
-              <div class="field field-check">
-                <label class="checkbox-label" for="mpc-def-binary">
-                  <input type="checkbox" id="mpc-def-binary" checked>
-                  <span>Binary On/Off</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+            </section>
+          </section>
 
-      <section class="card" aria-labelledby="mpc-chart-heading">
-        <div class="chart-header">
-          <div class="chart-title-group">
-            <h2 id="mpc-chart-heading">Battery SoC &amp; Dispatch Schedule</h2>
-            <p class="chart-subtitle" id="mpc-chart-subtitle">No MPC schedule computed yet.</p>
-          </div>
-          <div class="legend-row mpc-legend" aria-label="MPC chart legend">
-            <span class="legend-item">
-              <span class="swatch swatch-box" style="--swatch-color: var(--green)"></span>
-              Discharge (kW)
-            </span>
-            <span class="legend-item">
-              <span class="swatch swatch-box" style="--swatch-color: var(--accent)"></span>
-              Charge (kW)
-            </span>
-            <span class="legend-item">
-              <span class="swatch swatch-box" style="--swatch-color: var(--amber)"></span>
-              EV Charge (kW)
-            </span>
-            <span class="legend-item">
-              <span class="swatch swatch-line" style="--swatch-color: var(--violet)"></span>
-              Battery SoC (%)
-            </span>
-          </div>
-        </div>
-        <div class="chart-stage" id="mpc-chart-stage">
-          <svg id="mpc-chart" viewBox="0 0 1160 290" role="img" aria-label="MPC battery state of charge and charge/discharge dispatch chart">
-            <title>ChronosCast MPC Battery SoC and Dispatch Chart</title>
-          </svg>
-        </div>
-      </section>
-
-      <section class="card inspector-panel" aria-labelledby="mpc-export-heading">
-        <div class="panel-header">
-          <div>
-            <h2 id="mpc-export-heading">Schedule Payloads &amp; Publishing</h2>
-            <p class="panel-hint">Preview Home Assistant sensor, MQTT Discovery, and EMHASS schedule exports.</p>
-          </div>
-          <div class="publish-actions">
-            <button type="button" id="publish-mpc-btn" class="btn btn-primary btn-sm" disabled>Push MPC Sensor to HA</button>
-          </div>
-        </div>
-
-        <div class="tabs">
-          <div role="tablist" aria-label="MPC export payload views" class="tablist" data-tabgroup="mpc-sub">
-            <button type="button" role="tab" id="tab-mpc-ha" aria-selected="true" tabindex="0" data-panel="panel-mpc-ha">
-              HA Sensor Payload
-            </button>
-            <button type="button" role="tab" id="tab-mpc-mqtt" aria-selected="false" tabindex="-1" data-panel="panel-mpc-mqtt">
-              MQTT + Discovery
-            </button>
-            <button type="button" role="tab" id="tab-mpc-emhass" aria-selected="false" tabindex="-1" data-panel="panel-mpc-emhass">
-              EMHASS Schedule
-            </button>
-          </div>
-
-          <div id="panel-mpc-ha" role="tabpanel" aria-labelledby="tab-mpc-ha" class="tabpanel">
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta" id="mpc-ha-meta">POST /api/states/sensor.chronoscast_mpc_schedule</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-ha-json">Copy</button>
+          <!-- TAB 4: OPTIMIZER (MPC) -->
+          <section id="view-mpc" role="tabpanel" aria-labelledby="nav-tab-mpc" class="view-panel" hidden>
+            <section class="card card-flush" aria-labelledby="mpc-heading">
+              <div class="panel-header">
+                <div>
+                  <div class="heading-badge-row">
+                    <h2 id="mpc-heading">MPC energy optimizer</h2>
+                    <span class="cal-mode-badge" id="mpc-solver-badge">HiGHS MILP</span>
+                  </div>
+                  <p class="panel-hint" id="mpc-context-meta">Optimize battery, EV charging, and deferrable loads over the active forecast.</p>
+                </div>
+                <div class="panel-actions-row">
+                  <button type="button" id="run-mpc-btn" class="btn btn-primary btn-sm" title="Run optimizer (Ctrl+Enter)">Run MPC optimizer</button>
+                </div>
               </div>
-              <pre id="mpc-ha-json" class="json-view">Run MPC Optimizer to generate the Home Assistant sensor payload.</pre>
-            </div>
-          </div>
 
-          <div id="panel-mpc-mqtt" role="tabpanel" aria-labelledby="tab-mpc-mqtt" class="tabpanel" hidden>
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta">chronoscast/mpc state, schedule, and HA Discovery messages</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-mqtt-json">Copy</button>
+              <div id="mpc-unavailable-banner" class="mpc-alert" role="note" hidden>
+                HiGHS MILP solver is unavailable on this worker. Install the optional MPC extra with
+                <code>pip install "chronoscast[mpc]"</code> and restart ChronosCast.
               </div>
-              <pre id="mpc-mqtt-json" class="json-view">Run MPC Optimizer to generate MQTT Discovery messages.</pre>
-            </div>
-          </div>
 
-          <div id="panel-mpc-emhass" role="tabpanel" aria-labelledby="tab-mpc-emhass" class="tabpanel" hidden>
-            <div class="panel-inner">
-              <div class="code-toolbar">
-                <span class="code-meta">EMHASS P_batt, P_grid, SOC_opt schedule export (Watts)</span>
-                <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-emhass-json">Copy</button>
+              <div class="mpc-metrics" aria-label="MPC optimization KPIs">
+                <div class="cal-stat">
+                  <span class="stat-label">Optimized cost</span>
+                  <strong id="mpc-kpi-opt-cost">--</strong>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">Baseline cost</span>
+                  <strong id="mpc-kpi-base-cost">--</strong>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">Savings</span>
+                  <strong id="mpc-kpi-savings">--</strong>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">Final SoC</span>
+                  <strong id="mpc-kpi-final-soc">--</strong>
+                </div>
+                <div class="cal-stat">
+                  <span class="stat-label">Max reserve</span>
+                  <strong id="mpc-kpi-max-reserve">--</strong>
+                </div>
               </div>
-              <pre id="mpc-emhass-json" class="json-view">Run MPC Optimizer to generate the EMHASS schedule export.</pre>
-            </div>
-          </div>
-        </div>
-      </section>
-    </section>
-  </main>
+
+              <div class="mpc-controls">
+                <div class="options-grid">
+                  <div class="field">
+                    <label for="mpc-battery-capacity">Battery capacity (kWh)</label>
+                    <input id="mpc-battery-capacity" type="number" step="0.5" min="0" value="13.5">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-soc-init">Initial SoC (%)</label>
+                    <input id="mpc-soc-init" type="number" step="1" min="0" max="100" value="50">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-soc-min">Min SoC (%)</label>
+                    <input id="mpc-soc-min" type="number" step="1" min="0" max="100" value="10">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-soc-max">Max SoC (%)</label>
+                    <input id="mpc-soc-max" type="number" step="1" min="0" max="100" value="95">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-max-charge">Max charge (kW)</label>
+                    <input id="mpc-max-charge" type="number" step="0.1" min="0" value="5.0">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-max-discharge">Max discharge (kW)</label>
+                    <input id="mpc-max-discharge" type="number" step="0.1" min="0" value="5.0">
+                  </div>
+                  <div class="field">
+                    <label for="mpc-uncertainty-mode">Uncertainty mode</label>
+                    <div class="select-wrap">
+                      <select id="mpc-uncertainty-mode" class="custom-select">
+                        <option value="chance_constrained" selected>Chance-constrained</option>
+                        <option value="expected">Expected (p50)</option>
+                        <option value="worst_case">Worst-case (p90/p10)</option>
+                      </select>
+                      <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="mpc-chance-alpha">Chance alpha (0-1)</label>
+                    <input id="mpc-chance-alpha" type="number" step="0.05" min="0" max="1" value="0.8">
+                  </div>
+                </div>
+
+                <div class="mpc-toggle-block">
+                  <label class="switch-row" for="mpc-ev-enabled">
+                    <span class="switch-label-text">Include EV charging deadline</span>
+                    <span class="sw-control">
+                      <input type="checkbox" class="sw-input" id="mpc-ev-enabled">
+                      <span class="sw-track"><span class="sw-thumb"></span></span>
+                    </span>
+                  </label>
+                  <div id="mpc-ev-fields" class="options-grid mpc-subgrid" hidden>
+                    <div class="field">
+                      <label for="mpc-ev-capacity">EV capacity (kWh)</label>
+                      <input id="mpc-ev-capacity" type="number" step="1" min="1" value="60">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-ev-init-soc">EV initial SoC (%)</label>
+                      <input id="mpc-ev-init-soc" type="number" step="1" min="0" max="100" value="30">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-ev-target-soc">EV target SoC (%)</label>
+                      <input id="mpc-ev-target-soc" type="number" step="1" min="0" max="100" value="80">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-ev-max-kw">EV max charge (kW)</label>
+                      <input id="mpc-ev-max-kw" type="number" step="0.1" min="0.5" value="7.4">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-ev-departure">Departure step (blank = end)</label>
+                      <input id="mpc-ev-departure" type="number" step="1" min="1" placeholder="end">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mpc-toggle-block">
+                  <label class="switch-row" for="mpc-def-enabled">
+                    <span class="switch-label-text">Include deferrable load (heat pump / hot water)</span>
+                    <span class="sw-control">
+                      <input type="checkbox" class="sw-input" id="mpc-def-enabled">
+                      <span class="sw-track"><span class="sw-thumb"></span></span>
+                    </span>
+                  </label>
+                  <div id="mpc-def-fields" class="options-grid mpc-subgrid" hidden>
+                    <div class="field">
+                      <label for="mpc-def-name">Load name</label>
+                      <input id="mpc-def-name" type="text" value="heat_pump" autocomplete="off" class="mono">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-def-power">Power (kW)</label>
+                      <input id="mpc-def-power" type="number" step="0.1" min="0.1" value="2.5">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-def-duration">Duration (steps)</label>
+                      <input id="mpc-def-duration" type="number" step="1" min="1" value="3">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-def-start">Window start step</label>
+                      <input id="mpc-def-start" type="number" step="1" min="0" value="0">
+                    </div>
+                    <div class="field">
+                      <label for="mpc-def-end">Window end step (blank = end)</label>
+                      <input id="mpc-def-end" type="number" step="1" min="1" placeholder="end">
+                    </div>
+                    <div class="field field-check">
+                      <label class="switch-row" for="mpc-def-binary">
+                        <span class="switch-label-text">Binary on/off</span>
+                        <span class="sw-control sw-compact">
+                          <input type="checkbox" class="sw-input" id="mpc-def-binary" checked>
+                          <span class="sw-track"><span class="sw-thumb"></span></span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card card-flush" aria-labelledby="mpc-chart-heading">
+              <div class="chart-header">
+                <div class="chart-title-group">
+                  <h2 id="mpc-chart-heading">Battery SoC &amp; dispatch schedule</h2>
+                  <p class="chart-subtitle" id="mpc-chart-subtitle">No MPC schedule computed yet.</p>
+                </div>
+                <div class="legend-row mpc-legend" aria-label="MPC chart legend">
+                  <span class="legend-item">
+                    <span class="swatch swatch-box" style="--swatch-color: var(--forest)"></span>
+                    Discharge (kW)
+                  </span>
+                  <span class="legend-item">
+                    <span class="swatch swatch-box" style="--swatch-color: var(--accent)"></span>
+                    Charge (kW)
+                  </span>
+                  <span class="legend-item">
+                    <span class="swatch swatch-box" style="--swatch-color: var(--ochre)"></span>
+                    EV charge (kW)
+                  </span>
+                  <span class="legend-item">
+                    <span class="swatch swatch-line" style="--swatch-color: var(--steel)"></span>
+                    Battery SoC (%)
+                  </span>
+                </div>
+              </div>
+              <div class="chart-stage stage-dots" id="mpc-chart-stage">
+                <svg id="mpc-chart" viewBox="0 0 1160 290" role="img" aria-label="MPC battery state of charge and charge/discharge dispatch chart">
+                  <title>ChronosCast MPC Battery SoC and Dispatch Chart</title>
+                </svg>
+              </div>
+            </section>
+
+            <section class="card card-flush inspector-panel" aria-labelledby="mpc-export-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="mpc-export-heading">Schedule payloads &amp; publishing</h2>
+                  <p class="panel-hint">Preview Home Assistant sensor, MQTT Discovery, and EMHASS schedule exports.</p>
+                </div>
+                <div class="publish-actions">
+                  <button type="button" id="publish-mpc-btn" class="btn btn-primary btn-sm" disabled>Push MPC sensor to HA</button>
+                </div>
+              </div>
+
+              <div class="tabs">
+                <div role="tablist" aria-label="MPC export payload views" class="tablist" data-tabgroup="mpc-sub">
+                  <button type="button" role="tab" id="tab-mpc-ha" aria-selected="true" tabindex="0" data-panel="panel-mpc-ha">
+                    HA Sensor Payload
+                  </button>
+                  <button type="button" role="tab" id="tab-mpc-mqtt" aria-selected="false" tabindex="-1" data-panel="panel-mpc-mqtt">
+                    MQTT + Discovery
+                  </button>
+                  <button type="button" role="tab" id="tab-mpc-emhass" aria-selected="false" tabindex="-1" data-panel="panel-mpc-emhass">
+                    EMHASS Schedule
+                  </button>
+                </div>
+
+                <div id="panel-mpc-ha" role="tabpanel" aria-labelledby="tab-mpc-ha" class="tabpanel">
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta" id="mpc-ha-meta">POST /api/states/sensor.chronoscast_mpc_schedule</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-ha-json">Copy</button>
+                    </div>
+                    <pre id="mpc-ha-json" class="json-view">Run MPC Optimizer to generate the Home Assistant sensor payload.</pre>
+                  </div>
+                </div>
+
+                <div id="panel-mpc-mqtt" role="tabpanel" aria-labelledby="tab-mpc-mqtt" class="tabpanel" hidden>
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta">chronoscast/mpc state, schedule, and HA Discovery messages</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-mqtt-json">Copy</button>
+                    </div>
+                    <pre id="mpc-mqtt-json" class="json-view">Run MPC Optimizer to generate MQTT Discovery messages.</pre>
+                  </div>
+                </div>
+
+                <div id="panel-mpc-emhass" role="tabpanel" aria-labelledby="tab-mpc-emhass" class="tabpanel" hidden>
+                  <div class="panel-inner">
+                    <div class="code-toolbar">
+                      <span class="code-meta">EMHASS P_batt, P_grid, SOC_opt schedule export (Watts)</span>
+                      <button type="button" class="btn btn-secondary btn-sm copy-btn" data-target="mpc-emhass-json">Copy</button>
+                    </div>
+                    <pre id="mpc-emhass-json" class="json-view">Run MPC Optimizer to generate the EMHASS schedule export.</pre>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </section>
+        </main>
+
+        <footer class="footer">
+          <span>ChronosCast v1.3.0 &middot; Local Chronos-3 inference &middot; Weather data by Open-Meteo.com (CC BY 4.0)</span>
+          <span class="footer-mono">Christo Bosch / Booyaka101</span>
+        </footer>
+      </div>
+    </div>
+  </div>
 
   <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
     <div class="dialog-shell">
       <div class="dialog-header">
         <div>
-          <h1 id="settings-dialog-title">ChronosCast Settings &amp; Connections</h1>
+          <h2 id="settings-dialog-title">ChronosCast settings &amp; connections</h2>
           <p class="panel-hint">Configure Home Assistant, EMHASS, Open-Meteo, Ollama, and default tariff settings.</p>
         </div>
         <button type="button" id="settings-close-btn" class="btn btn-secondary btn-sm" aria-label="Close settings">Close</button>
@@ -789,31 +918,40 @@
       <form id="settings-form" class="dialog-body">
         <div class="settings-grid">
           <div class="field">
-            <label for="cfg-theme">Appearance Theme</label>
-            <select id="cfg-theme" name="theme_preference" autofocus>
-              <option value="system">System default</option>
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-            </select>
+            <label for="cfg-theme">Appearance theme</label>
+            <div class="select-wrap">
+              <select id="cfg-theme" name="theme_preference" class="custom-select" autofocus>
+                <option value="system">System default</option>
+                <option value="dark">Dark (Crisp Obsidian)</option>
+                <option value="light">Light (Pure Paper)</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </div>
           </div>
 
           <div class="field">
-            <label for="cfg-model-id">Default Chronos-3 Model</label>
-            <select id="cfg-model-id" name="model_id">
-              <option value="amazon/chronos-3-base">amazon/chronos-3-base</option>
-              <option value="amazon/chronos-3-small">amazon/chronos-3-small</option>
-              <option value="amazon/chronos-3-mini">amazon/chronos-3-mini</option>
-              <option value="amazon/chronos-3-tiny">amazon/chronos-3-tiny</option>
-            </select>
+            <label for="cfg-model-id">Default Chronos-3 model</label>
+            <div class="select-wrap">
+              <select id="cfg-model-id" name="model_id" class="custom-select">
+                <option value="amazon/chronos-3-base">amazon/chronos-3-base</option>
+                <option value="amazon/chronos-3-small">amazon/chronos-3-small</option>
+                <option value="amazon/chronos-3-mini">amazon/chronos-3-mini</option>
+                <option value="amazon/chronos-3-tiny">amazon/chronos-3-tiny</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </div>
           </div>
 
           <div class="field">
-            <label for="cfg-device">Compute Device</label>
-            <select id="cfg-device" name="device">
-              <option value="auto">Auto (CUDA if available)</option>
-              <option value="cuda">CUDA GPU</option>
-              <option value="cpu">CPU</option>
-            </select>
+            <label for="cfg-device">Compute device</label>
+            <div class="select-wrap">
+              <select id="cfg-device" name="device" class="custom-select">
+                <option value="auto">Auto (CUDA if available)</option>
+                <option value="cuda">CUDA GPU</option>
+                <option value="cpu">CPU</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </div>
           </div>
 
           <div class="field">
@@ -822,18 +960,18 @@
           </div>
 
           <div class="field">
-            <label for="cfg-ha-token">Home Assistant Long-Lived Token</label>
+            <label for="cfg-ha-token">Home Assistant long-lived token</label>
             <input id="cfg-ha-token" name="ha_token" type="password" autocomplete="off" placeholder="eyJ...">
           </div>
 
           <div class="field">
-            <label for="cfg-ha-tariff-entity">HA Live Tariff Entity (optional)</label>
-            <input id="cfg-ha-tariff-entity" name="ha_tariff_entity" type="text" placeholder="sensor.amber_general_price">
+            <label for="cfg-ha-tariff-entity">HA live tariff entity (optional)</label>
+            <input id="cfg-ha-tariff-entity" name="ha_tariff_entity" type="text" placeholder="sensor.amber_general_price" class="mono">
           </div>
 
           <div class="field">
-            <label for="cfg-ha-pv-entity">External PV Forecast Entity (optional)</label>
-            <input id="cfg-ha-pv-entity" name="ha_pv_forecast_entity" type="text" autocomplete="off" placeholder="sensor.solcast_pv_forecast_forecast_today">
+            <label for="cfg-ha-pv-entity">External PV forecast entity (optional)</label>
+            <input id="cfg-ha-pv-entity" name="ha_pv_forecast_entity" type="text" autocomplete="off" placeholder="sensor.solcast_pv_forecast_forecast_today" class="mono">
           </div>
 
           <div class="field">
@@ -847,77 +985,86 @@
           </div>
 
           <div class="field">
-            <label for="cfg-ollama-model">Ollama Model</label>
-            <input id="cfg-ollama-model" name="ollama_model" type="text" value="llama3.2">
+            <label for="cfg-ollama-model">Ollama model</label>
+            <input id="cfg-ollama-model" name="ollama_model" type="text" value="llama3.2" class="mono">
           </div>
 
           <div class="field">
-            <label for="cfg-lat">Open-Meteo Latitude</label>
+            <label for="cfg-lat">Open-Meteo latitude</label>
             <input id="cfg-lat" name="open_meteo_lat" type="number" step="0.0001" value="52.52">
           </div>
 
           <div class="field">
-            <label for="cfg-lon">Open-Meteo Longitude</label>
+            <label for="cfg-lon">Open-Meteo longitude</label>
             <input id="cfg-lon" name="open_meteo_lon" type="number" step="0.0001" value="13.41">
           </div>
 
           <div class="field">
-            <label for="cfg-timezone">Display &amp; Tariff Timezone</label>
-            <select id="cfg-timezone" name="timezone">
-              <option value="UTC">UTC</option>
-              <option value="local">System Local</option>
-              <option value="Australia/Sydney">Australia/Sydney</option>
-              <option value="Europe/London">Europe/London</option>
-              <option value="Europe/Berlin">Europe/Berlin</option>
-              <option value="America/New_York">America/New_York</option>
-              <option value="America/Chicago">America/Chicago</option>
-              <option value="America/Los_Angeles">America/Los_Angeles</option>
-              <option value="Asia/Singapore">Asia/Singapore</option>
-              <option value="Asia/Tokyo">Asia/Tokyo</option>
-              <option value="Pacific/Auckland">Pacific/Auckland</option>
-              <option value="__custom__">Custom IANA...</option>
-            </select>
-            <input id="cfg-timezone-custom" type="text" placeholder="e.g. Europe/Paris" autocomplete="off" hidden>
+            <label for="cfg-timezone">Display &amp; tariff timezone</label>
+            <div class="select-wrap">
+              <select id="cfg-timezone" name="timezone" class="custom-select">
+                <option value="UTC">UTC</option>
+                <option value="local">System Local</option>
+                <option value="Australia/Sydney">Australia/Sydney</option>
+                <option value="Europe/London">Europe/London</option>
+                <option value="Europe/Berlin">Europe/Berlin</option>
+                <option value="America/New_York">America/New_York</option>
+                <option value="America/Chicago">America/Chicago</option>
+                <option value="America/Los_Angeles">America/Los_Angeles</option>
+                <option value="Asia/Singapore">Asia/Singapore</option>
+                <option value="Asia/Tokyo">Asia/Tokyo</option>
+                <option value="Pacific/Auckland">Pacific/Auckland</option>
+                <option value="__custom__">Custom IANA...</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </div>
+            <input id="cfg-timezone-custom" type="text" placeholder="e.g. Europe/Paris" autocomplete="off" hidden class="mono">
           </div>
 
           <div class="field">
-            <label for="cfg-tariff-profile">Default Tariff Profile</label>
-            <select id="cfg-tariff-profile" name="tariff_profile">
-              <option value="tou_peak_offpeak">TOU Peak / Off-Peak</option>
-              <option value="dynamic_spot">Dynamic Spot</option>
-              <option value="flat">Flat Rate</option>
-            </select>
+            <label for="cfg-tariff-profile">Default tariff profile</label>
+            <div class="select-wrap">
+              <select id="cfg-tariff-profile" name="tariff_profile" class="custom-select">
+                <option value="tou_peak_offpeak">TOU Peak / Off-Peak</option>
+                <option value="dynamic_spot">Dynamic Spot</option>
+                <option value="flat">Flat Rate</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </div>
           </div>
 
           <div class="field">
-            <label for="cfg-tariff-rate">Base Import Tariff ($/kWh)</label>
+            <label for="cfg-tariff-rate">Base import tariff ($/kWh)</label>
             <input id="cfg-tariff-rate" name="tariff_per_kwh" type="number" step="0.01" min="0" value="0.28">
           </div>
 
           <div class="field">
-            <label for="cfg-export-rate">PV Export Credit ($/kWh)</label>
+            <label for="cfg-export-rate">PV export credit ($/kWh)</label>
             <input id="cfg-export-rate" name="export_tariff_per_kwh" type="number" step="0.01" min="0" value="0.08">
           </div>
 
           <div class="field">
-            <label for="cfg-standing-charge">Standing Charge ($/day)</label>
+            <label for="cfg-standing-charge">Standing charge ($/day)</label>
             <input id="cfg-standing-charge" name="standing_charge_per_day" type="number" step="0.01" min="0" value="0.45">
           </div>
 
           <div class="field">
-            <label for="cfg-pv-dampening">Default PV Dampening (0.1 to 1.5)</label>
+            <label for="cfg-pv-dampening">Default PV dampening (0.1 to 1.5)</label>
             <input id="cfg-pv-dampening" name="pv_dampening" type="number" step="0.05" min="0.1" max="1.5" value="1.0">
           </div>
 
           <div class="field">
-            <label for="cfg-currency">Currency Code</label>
-            <input id="cfg-currency" name="currency" type="text" maxlength="6" value="USD">
+            <label for="cfg-currency">Currency code</label>
+            <input id="cfg-currency" name="currency" type="text" maxlength="6" value="USD" class="mono">
           </div>
 
           <div class="field field-check">
-            <label class="checkbox-label" for="cfg-conformal">
-              <input type="checkbox" id="cfg-conformal" name="conformal_calibrate">
-              <span>Enable Conformal Calibration by default</span>
+            <label class="switch-row" for="cfg-conformal">
+              <span class="switch-label-text">Enable conformal calibration by default</span>
+              <span class="sw-control sw-compact">
+                <input type="checkbox" class="sw-input" id="cfg-conformal" name="conformal_calibrate">
+                <span class="sw-track"><span class="sw-thumb"></span></span>
+              </span>
             </label>
           </div>
         </div>
@@ -927,19 +1074,15 @@
         <div id="settings-status" class="action-banner" role="status" aria-live="polite" hidden></div>
 
         <div class="dialog-footer">
-          <button type="button" id="test-connections-btn" class="btn btn-secondary">Test Connections</button>
+          <button type="button" id="test-connections-btn" class="btn btn-secondary">Test connections</button>
           <div class="dialog-footer-right">
             <button type="button" id="settings-cancel-btn" class="btn btn-secondary">Cancel</button>
-            <button type="submit" id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+            <button type="submit" id="save-settings-btn" class="btn btn-primary">Save settings</button>
           </div>
         </div>
       </form>
     </div>
   </dialog>
-
-  <footer class="footer">
-    <span>ChronosCast v1.2.0 | Local Chronos-3 Inference &middot; Weather data by Open-Meteo.com (CC BY 4.0)</span>
-  </footer>
 
   <script src="app.js" defer></script>
 </body>
